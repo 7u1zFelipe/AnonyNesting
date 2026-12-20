@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+out/
+*.exe
+*.blockmap
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+
+# Rust native build artifacts
+native/nfp-engine/target/
+*.node
+
+# Legacy C++ build artifacts
+minkowski/Release/
+build/
+*.o
+*.d
+*.obj
+*.pdb
+*.lib
+*.exp
+
+# Runtime cache & logs
+nfpcache/
+*.log
+npm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -1,0 +1,103 @@
+{
+  "name": "anonynesting",
+  "productName": "AnonyNesting",
+  "version": "2.0.0",
+  "description": "Encaixe industrial (nesting) para corte a laser e CNC",
+  "main": "main.js",
+  "gypfile": false,
+  "scripts": {
+    "start": "electron .",
+    "build:native": "node scripts/build-native.js",
+    "test": "node --test tests/*.test.js",
+    "benchmark": "node tests/benchmark.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --publish never"
+  },
+  "repository": "https://github.com/7u1zFelipe/AnonyNesting",
+  "keywords": [
+    "Electron",
+    "Nesting",
+    "CNC",
+    "Laser"
+  ],
+  "author": {
+    "name": "Luiz Felipe",
+    "email": "felipesoueu676@gmail.com",
+    "url": "https://github.com/7u1zFelipe/AnonyNesting"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.anonynesting.app",
+    "productName": "AnonyNesting",
+    "copyright": "Copyright © AnonyNesting",
+    "compression": "maximum",
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.ico",
+      "main/**/*",
+      "engine/**/*",
+      "native/nfp-engine.node"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "7u1zFelipe",
+        "repo": "AnonyNesting",
+        "releaseType": "release"
+      }
+    ],
+    "asarUnpack": [
+      "native/nfp-engine.node",
+      "engine/**/*",
+      "main/util/geometryutil.js",
+      "main/util/clippernode.js"
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "icon.icns"
+    },
+    "win": {
+      "icon": "icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "language": "1046",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AnonyNesting"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

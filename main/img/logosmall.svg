@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="#FFFFFF">
+  <!-- Chapa externa chanfrada (44x44, chanfro 6u, espessura uniforme 3u) -->
+  <path d="M8,2 L40,2 L46,8 L46,40 L40,46 L8,46 L2,40 L2,8 Z M5,9.24 L5,38.76 L9.24,43 L38.76,43 L43,38.76 L43,9.24 L38.76,5 L9.24,5 Z"/>
+  <!-- Peca 1: Perna esquerda + coroa -->
+  <path d="M21,10 L27,10 L16,38 L10,38 Z"/>
+  <!-- Peca 2: Perna direita (kerf perpendicular exato = 2.1u) -->
+  <path d="M25.13,20.51 L28.13,12.87 L38,38 L32,38 Z"/>
+  <!-- Peca 3: Travessa central encaixada (kerf = 2.1u dos dois lados) -->
+  <path d="M21.79,29 L26.21,29 L28.37,34.5 L19.63,34.5 Z"/>
+</svg>
