@@ -1,7 +1,7 @@
 {
   "name": "anonynesting",
   "productName": "AnonyNesting",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Encaixe industrial (nesting) para corte a laser e CNC",
   "main": "main.js",
   "gypfile": false,

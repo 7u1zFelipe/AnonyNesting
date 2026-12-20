@@ -15,6 +15,7 @@
 		<script src="util/interact.js"></script>
 		<script src="util/ractive.js"></script>
 		<script src="util/svgpanzoom.js"></script>
+		<script src="util/zoomfit.js"></script>
 		<script src="util/d3-polygon.js"></script>
 		<script src="util/simplify.js"></script>
 
@@ -199,7 +200,8 @@
 							{{{ serializeSvg(svg) }}}
 
 							<div class="zoomtools" role="group" aria-label="Controles de zoom da visualização">
-								<button type="button" class="zoomreset" aria-label="Redefinir zoom e posição" title="Redefinir zoom"></button>
+								<button type="button" class="zoomfit" aria-label="Enquadrar todos os objetos" title="Enquadrar todos os objetos ({{ fitShortcutLabel }})" aria-keyshortcuts="Control+0 Meta+0"></button>
+								<button type="button" class="zoomreset" aria-label="Redefinir zoom e posição iniciais" title="Redefinir zoom e posição iniciais"></button>
 								<button type="button" class="zoomin" aria-label="Aumentar zoom" title="Aumentar zoom"></button>
 								<button type="button" class="zoomout" aria-label="Diminuir zoom" title="Diminuir zoom"></button>
 							</div>
@@ -387,7 +389,7 @@
 						<div class="update-card-header">
 							<div class="update-version-meta">
 								<span class="update-version-label" id="label-current-version">Versão atual</span>
-								<span class="update-version-badge" id="update-current-version" aria-labelledby="label-current-version">2.0.0</span>
+								<span class="update-version-badge" id="update-current-version" aria-labelledby="label-current-version">2.1.0</span>
 							</div>
 							<span class="update-last-checked" id="update-last-checked">Nenhuma verificação realizada ainda.</span>
 						</div>
@@ -395,7 +397,7 @@
 						<div class="update-status" id="update-status" data-tone="neutral">
 							<span class="update-status-indicator" id="update-status-indicator" aria-hidden="true"></span>
 							<div class="update-status-body">
-								<p class="update-status-title" id="update-status-title">Versão 2.0.0 instalada.</p>
+								<p class="update-status-title" id="update-status-title">Versão 2.1.0 instalada.</p>
 								<p class="update-status-detail" id="update-status-detail" hidden></p>
 							</div>
 						</div>

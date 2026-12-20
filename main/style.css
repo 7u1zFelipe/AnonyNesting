@@ -1311,7 +1311,6 @@ ul.dropdown button:focus-visible {
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-panel);
   box-shadow: var(--shadow-sm);
-  overflow: hidden;
 }
 
 .zoomtools button {
@@ -1325,8 +1324,15 @@ ul.dropdown button:focus-visible {
   transition: background-color var(--transition-fast);
 }
 
+.zoomtools button:first-child {
+  border-top-left-radius: calc(var(--radius-sm) - 1px);
+  border-bottom-left-radius: calc(var(--radius-sm) - 1px);
+}
+
 .zoomtools button:last-child {
   border-right: none;
+  border-top-right-radius: calc(var(--radius-sm) - 1px);
+  border-bottom-right-radius: calc(var(--radius-sm) - 1px);
 }
 
 .zoomtools button::before {
@@ -1341,6 +1347,13 @@ ul.dropdown button:focus-visible {
   mask-repeat: no-repeat;
   mask-position: center;
   mask-size: contain;
+}
+
+.zoomtools .zoomfit::before {
+  width: 16px;
+  height: 16px;
+  -webkit-mask-image: url(img/zoomfit.svg);
+  mask-image: url(img/zoomfit.svg);
 }
 
 .zoomtools .zoomreset::before {
@@ -1360,16 +1373,39 @@ ul.dropdown button:focus-visible {
   mask-image: url(img/minus.svg);
 }
 
-.zoomtools button:hover {
+.zoomtools button:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-zoom-hover-bg);
 }
 
-.zoomtools button:active {
+.zoomtools button:active:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-zoom-active-bg);
 }
 
-.zoomtools button:active::before {
-  background-color: #FFFFFF;
+.zoomtools button:active:not(:disabled):not([aria-disabled="true"])::before {
+  background-color: var(--color-text-on-accent);
+}
+
+.zoomtools button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -3px;
+  position: relative;
+  z-index: 1;
+}
+
+.zoomtools button:focus-visible:active {
+  outline-color: var(--color-focus-ring-dark);
+}
+
+.zoomtools button:disabled,
+.zoomtools button[aria-disabled="true"] {
+  background-color: var(--color-surface-disabled);
+  cursor: not-allowed;
+}
+
+.zoomtools button:disabled::before,
+.zoomtools button[aria-disabled="true"]::before {
+  background-color: var(--color-text-disabled);
+  opacity: 0.75;
 }
 
 /* === Config Page === */

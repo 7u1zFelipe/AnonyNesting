@@ -171,7 +171,7 @@
 
 		var versionEl = document.querySelector('#package-version');
 		if (versionEl) {
-			versionEl.textContent = initData.version || '2.0.0';
+			versionEl.textContent = initData.version || '2.1.0';
 		}
 
 		// === View Isolation Helpers (`inert` + `aria-hidden`) ===
@@ -296,6 +296,8 @@
 			}
 		});
 
+		var isMacPlatform = typeof navigator !== 'undefined' && navigator.platform && navigator.platform.indexOf('Mac') >= 0;
+
 		var ractive = new Ractive({
 			el: '#homecontent',
 			template: '#template-part-list',
@@ -304,6 +306,7 @@
 				imports: DeepNest.imports,
 				unitsToken: getSetting('units'),
 				scaleToken: getSetting('scale'),
+				fitShortcutLabel: isMacPlatform ? 'Cmd+0' : 'Ctrl+0',
 				sortField: '',
 				sortDir: '',
 				getSelectedCount: function () {
@@ -555,6 +558,9 @@
 				}
 				im.zoom = null;
 			}
+			if (im) {
+				im._zoomSvg = null;
+			}
 		}
 
 		function getActiveImport() {
@@ -564,12 +570,18 @@
 			return null;
 		}
 
+		function getActiveImportIndex() {
+			for (var i = 0; i < DeepNest.imports.length; i++) {
+				if (DeepNest.imports[i].selected) return i;
+			}
+			return -1;
+		}
+
 		function refreshActiveZoomSize() {
 			var active = getActiveImport();
 			if (active && active.zoom) {
 				try {
 					active.zoom.resize();
-					active.zoom.updateBBox();
 				} catch (_err) {
 					// ignore
 				}
@@ -584,6 +596,17 @@
 				var container = document.querySelector('#import-' + i + ' svg');
 				if (!container) continue;
 
+				// Preserve originalState (viewBox), dynamic min/maxZoom, and user pan/zoom
+				// when switching tabs over the exact same DOM SVG node.
+				if (im.zoom && im._zoomSvg === container) {
+					try {
+						im.zoom.resize();
+					} catch (_err) {
+						// ignore
+					}
+					continue;
+				}
+
 				var prevPan = null;
 				var prevZoom = null;
 				if (im.zoom) {
@@ -596,18 +619,112 @@
 					destroyZoom(im);
 				}
 
+				var hasPrevZoom = Number.isFinite(prevZoom) && prevZoom > 0;
 				im.zoom = svgPanZoom(container, {
 					zoomEnabled: true,
 					controlIconsEnabled: false,
 					fit: true,
 					center: true,
-					maxZoom: 50,
-					minZoom: 0.1
+					maxZoom: hasPrevZoom ? Math.max(50, prevZoom * 1.25) : 50,
+					minZoom: hasPrevZoom ? Math.min(0.1, prevZoom * 0.5) : 0.1
 				});
+				im._zoomSvg = container;
 
-				if (prevZoom) im.zoom.zoom(prevZoom);
-				if (prevPan) im.zoom.pan(prevPan);
+				if (hasPrevZoom) im.zoom.zoom(prevZoom);
+				if (prevPan && Number.isFinite(prevPan.x) && Number.isFinite(prevPan.y)) im.zoom.pan(prevPan);
 			}
+		}
+
+		function hasRenderableSvgGraphics(viewportEl) {
+			if (!viewportEl || typeof viewportEl.querySelectorAll !== 'function') return false;
+			var nodes = viewportEl.querySelectorAll('path, rect, circle, ellipse, polygon, polyline, line, image, use, text');
+			for (var i = 0; i < nodes.length; i++) {
+				var el = nodes[i];
+				if (el.closest && el.closest('defs, clipPath, mask, pattern, symbol, marker')) continue;
+				if (typeof window.getComputedStyle === 'function') {
+					var cs = window.getComputedStyle(el);
+					if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+				}
+				var tag = (el.tagName || '').toLowerCase();
+				if (tag === 'path') {
+					var d = el.getAttribute('d');
+					if (!d || !d.trim()) continue;
+				} else if (tag === 'polygon' || tag === 'polyline') {
+					var pts = el.getAttribute('points');
+					if (!pts || !pts.trim()) continue;
+				}
+				return true;
+			}
+			return false;
+		}
+
+		function fitActiveObjects(announce) {
+			var idx = getActiveImportIndex();
+			if (idx < 0) return false;
+			var active = DeepNest.imports[idx];
+			if (!active || !active.zoom) return false;
+
+			var svgEl = document.querySelector('#import-' + idx + ' svg');
+			if (!svgEl) return false;
+
+			try {
+				active.zoom.resize();
+			} catch (_err) {
+				// ignore
+			}
+
+			var sizes = active.zoom.getSizes();
+			if (!sizes || !Number.isFinite(sizes.width) || !Number.isFinite(sizes.height) || sizes.width <= 0 || sizes.height <= 0) {
+				return false;
+			}
+
+			var vp = svgEl.querySelector('.svg-pan-zoom_viewport') || svgEl;
+			if (!hasRenderableSvgGraphics(vp)) {
+				if (announce) {
+					announceHomeLive('Nenhum objeto visível para enquadrar neste documento.');
+				}
+				return false;
+			}
+
+			var bbox;
+			try {
+				bbox = vp.getBBox();
+			} catch (_err) {
+				return false;
+			}
+
+			if (!bbox || !Number.isFinite(bbox.x) || !Number.isFinite(bbox.y) || !Number.isFinite(bbox.width) || !Number.isFinite(bbox.height) || bbox.width < 0 || bbox.height < 0) {
+				return false;
+			}
+
+			var zoomFitHelper = window.ZoomFit;
+			if (!zoomFitHelper || typeof zoomFitHelper.computeFitTransform !== 'function') {
+				return false;
+			}
+
+			var fit = zoomFitHelper.computeFitTransform({
+				viewportWidth: sizes.width,
+				viewportHeight: sizes.height,
+				bbox: bbox,
+				currentRealZoom: sizes.realZoom,
+				currentRelativeZoom: active.zoom.getZoom()
+			});
+			if (!fit) return false;
+
+			active.zoom.setMinZoom(fit.requiredMinZoom).setMaxZoom(fit.requiredMaxZoom);
+			active.zoom.zoom(fit.targetRelativeZoom);
+
+			var appliedSizes = active.zoom.getSizes();
+			var appliedRealZoom = appliedSizes && Number.isFinite(appliedSizes.realZoom) && appliedSizes.realZoom > 0
+				? appliedSizes.realZoom
+				: fit.targetRealZoom;
+			var pan = zoomFitHelper.computeCenteredPan(bbox, appliedRealZoom, fit.safe) || fit.pan;
+			active.zoom.pan(pan);
+
+			if (announce) {
+				announceHomeLive('Todos os objetos enquadrados na visualização.');
+			}
+			return true;
 		}
 
 		// Single delegated zoom controls handler (mounted ONCE)
@@ -617,12 +734,15 @@
 			if (!btn) return;
 			var active = getActiveImport();
 			if (!active || !active.zoom) return;
-			if (btn.classList.contains('zoomin')) {
+			if (btn.classList.contains('zoomfit')) {
+				fitActiveObjects(true);
+			} else if (btn.classList.contains('zoomin')) {
 				active.zoom.zoomIn();
 			} else if (btn.classList.contains('zoomout')) {
 				active.zoom.zoomOut();
 			} else if (btn.classList.contains('zoomreset')) {
-				active.zoom.resetZoom().resetPan();
+				active.zoom.setMinZoom(0.1).setMaxZoom(50).resetZoom().resetPan();
+				announceHomeLive('Zoom e posição iniciais restaurados.');
 			}
 		});
 
@@ -1822,6 +1942,17 @@
 				return;
 			}
 
+			// Ctrl+0 / Cmd+0 fits all objects in active import view
+			if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === '0' || e.code === 'Digit0')) {
+				if (inEditable || !onHomeView || !homeVisible || rectVisible) return;
+				var activeIm = getActiveImport();
+				if (!activeIm || !activeIm.zoom) return;
+				e.preventDefault();
+				if (e.repeat) return;
+				fitActiveObjects(true);
+				return;
+			}
+
 			if (e.key !== 'Backspace' && e.key !== 'Delete') return;
 
 			if (inEditable || !onHomeView || !homeVisible || rectVisible) {
@@ -1924,7 +2055,7 @@
 			currentUpdateState = state;
 
 			var status = state.status || 'idle';
-			var curVer = state.currentVersion || (initData && initData.version) || '2.0.0';
+			var curVer = state.currentVersion || (initData && initData.version) || '2.1.0';
 			var newVer = state.availableVersion || '';
 			var isPortable = state.distribution === 'portable';
 			var isDev = state.distribution === 'dev';
