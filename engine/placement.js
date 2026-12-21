@@ -12,8 +12,89 @@ function rotKey(deg) {
 	return Math.round(normalizeAngle(deg) * 1000) % 360000;
 }
 
+function exactCosSin(deg) {
+	const a = normalizeAngle(deg);
+	if (a === 0) return [1, 0];
+	if (Math.abs(a - 90) < 1e-9) return [0, 1];
+	if (Math.abs(a - 180) < 1e-9) return [-1, 0];
+	if (Math.abs(a - 270) < 1e-9) return [0, -1];
+	const rad = a * Math.PI / 180;
+	return [Math.cos(rad), Math.sin(rad)];
+}
+
 function nfpCacheKey(inner, aSource, bSource, aRot, bRot) {
 	return (inner ? 'I:' : 'O:') + aSource + ':' + bSource + ':' + rotKey(aRot) + ':' + rotKey(bRot);
+}
+
+/**
+ * Maps any outer NFP(A@aRot, B@bRot) onto a canonical unrotated-A key:
+ *  - Rotation equivalence: NFP(A@aRot, B@bRot) = R(aRot) * NFP(A@0, B@(bRot - aRot))
+ *  - Reflection equivalence (when neither A nor B has holes and aSource > bSource):
+ *      NFP(A@aRot, B@bRot) = (A@aRot[0] + B@bRot[0]) - R(bRot) * NFP(B@0, A@(aRot - bRot))
+ */
+function canonicalOuterNfpSpec(aSource, aHasHoles, aRot, bSource, bHasHoles, bRot) {
+	const ar = normalizeAngle(aRot);
+	const br = normalizeAngle(bRot);
+	const relRot = normalizeAngle(br - ar);
+	if (!aHasHoles && !bHasHoles && aSource > bSource) {
+		const negRel = normalizeAngle(-relRot);
+		return {
+			canonicalKey: nfpCacheKey(false, bSource, aSource, 0, negRel),
+			canonASource: bSource,
+			canonBSource: aSource,
+			canonBRot: negRel,
+			transform: 'reflect',
+			angle: br
+		};
+	}
+	return {
+		canonicalKey: nfpCacheKey(false, aSource, bSource, 0, relRot),
+		canonASource: aSource,
+		canonBSource: bSource,
+		canonBRot: relRot,
+		transform: ar === 0 ? 'identity' : 'rotate',
+		angle: ar
+	};
+}
+
+function rotateFlatShape(rings, degrees) {
+	const a = normalizeAngle(degrees);
+	if (a === 0) return rings;
+	const [cos, sin] = exactCosSin(a);
+	const out = new Array(rings.length);
+	for (let i = 0; i < rings.length; i++) {
+		const src = rings[i];
+		const dst = new Float64Array(src.length);
+		for (let j = 0; j < src.length; j += 2) {
+			const x = src[j];
+			const y = src[j + 1];
+			dst[j] = x * cos - y * sin;
+			dst[j + 1] = x * sin + y * cos;
+		}
+		out[i] = dst;
+	}
+	return out;
+}
+
+function reflectRotateFlatShape(canonRings, bRot, ax0, ay0, bx0, by0) {
+	const [cos, sin] = exactCosSin(bRot);
+	const ox = ax0 + bx0;
+	const oy = ay0 + by0;
+	const out = new Array(canonRings.length);
+	for (let i = 0; i < canonRings.length; i++) {
+		const src = canonRings[i];
+		const dst = new Float64Array(src.length);
+		for (let j = 0; j < src.length; j += 2) {
+			const qx = src[j];
+			const qy = src[j + 1];
+			const rx = qx * cos - qy * sin;
+			const ry = qx * sin + qy * cos;
+			dst[j] = ox - rx;
+			dst[j + 1] = oy - ry;
+		}
+		out[i] = dst;
+	}
+	return out;
 }
 
 function serializePolyTree(tree, meta) {
@@ -67,9 +148,8 @@ function cloneTree(tree) {
 }
 
 function rotatePolygon(polygon, degrees) {
-	const angle = (degrees || 0) * Math.PI / 180;
-	const cos = Math.cos(angle);
-	const sin = Math.sin(angle);
+	const [cos, sin] = exactCosSin(degrees);
+	const normDeg = normalizeAngle(degrees);
 	const len = polygon.length;
 	const rotated = new Array(len);
 	for (let i = 0; i < len; i++) {
@@ -90,7 +170,7 @@ function rotatePolygon(polygon, degrees) {
 	}
 	rotated.id = polygon.id;
 	rotated.source = polygon.source;
-	rotated.rotation = normalizeAngle(degrees);
+	rotated.rotation = normDeg;
 	return rotated;
 }
 
@@ -156,39 +236,21 @@ function polyToShape(poly, dx, dy) {
 	return rings;
 }
 
-function shiftFlatShape(rings, dx, dy) {
-	const out = new Array(rings.length);
-	for (let i = 0; i < rings.length; i++) {
-		const src = rings[i];
-		const dst = new Float64Array(src.length);
-		for (let j = 0; j < src.length; j += 2) {
-			dst[j] = src[j] + dx;
-			dst[j + 1] = src[j + 1] + dy;
-		}
-		out[i] = dst;
-	}
-	return out;
-}
-
-function flatRingBounds(flat) {
-	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-	for (let i = 0; i < flat.length; i += 2) {
-		const x = flat[i];
-		const y = flat[i + 1];
-		if (x < minX) minX = x;
-		if (x > maxX) maxX = x;
-		if (y < minY) minY = y;
-		if (y > maxY) maxY = y;
-	}
-	return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-}
-
 function flatPolygonArea(flat) {
 	const n = flat.length;
 	if (n < 6) return 0;
 	let area = 0;
 	for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
 		area += (flat[j] + flat[i]) * (flat[j + 1] - flat[i + 1]);
+	}
+	return 0.5 * area;
+}
+
+function polygonAreaPoints(poly) {
+	let area = 0;
+	const n = poly.length;
+	for (let i = 0, j = n - 1; i < n; j = i++) {
+		area += (poly[j].x + poly[i].x) * (poly[j].y - poly[i].y);
 	}
 	return 0.5 * area;
 }
@@ -234,13 +296,12 @@ function computeOuterNfpFlat(A, B) {
 	const bFlat = polyToFlat(B);
 	const aHoles = [];
 	if (A.children && A.children.length > 0) {
-		const bBounds = getBounds(B);
+		// Rotation-invariant area filter so canonical rotated NFP reuse stays exact at all angles.
+		const bArea = Math.abs(polygonAreaPoints(B));
 		for (let i = 0; i < A.children.length; i++) {
 			const h = A.children[i];
 			if (!h || h.length < 3) continue;
-			const hBounds = getBounds(h);
-			// Skip holes clearly smaller than B (cannot possibly fit B inside)
-			if (hBounds.width + 1e-6 >= bBounds.width && hBounds.height + 1e-6 >= bBounds.height) {
+			if (Math.abs(polygonAreaPoints(h)) + 1e-6 >= bArea) {
 				aHoles.push(polyToFlat(h));
 			}
 		}
@@ -462,15 +523,6 @@ function pointStrictlyInShapes(px, py, shapes) {
 	return false;
 }
 
-function polygonAreaPoints(poly) {
-	let area = 0;
-	const n = poly.length;
-	for (let i = 0, j = n - 1; i < n; j = i++) {
-		area += (poly[j].x + poly[i].x) * (poly[j].y - poly[i].y);
-	}
-	return 0.5 * area;
-}
-
 function polygonHullFlat(flat) {
 	const hull = backend.convexHull(flat);
 	return hull instanceof Float64Array ? hull : Float64Array.from(hull);
@@ -484,8 +536,9 @@ function polygonHullFlat(flat) {
  * @param {Object} config - nesting configuration
  * @param {Map<string, any>} nfpCache - shared local cache storing flat NFP shapes (may be populated with new entries)
  * @param {Function} [onProgress] - optional callback(fraction 0..1)
+ * @param {Object} [options] - optional `{ rotatedCache }` per-worker cache of rotated geometry
  */
-function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
+function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress, options) {
 	if (!sheetsInput || sheetsInput.length === 0) {
 		return { placements: [], fitness: 1e12, area: 0, mergedLength: 0, newNfpEntries: [] };
 	}
@@ -496,29 +549,122 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 	const rotStepDeg = 360 / rotationsCount;
 	const mergeLines = !!config.mergeLines;
 	const placementType = config.placementType || 'gravity';
+	const isConvexHull = placementType === 'convexhull';
 	const timeRatio = Number.isFinite(Number(config.timeRatio)) ? Number(config.timeRatio) : 0.5;
 	const minLenSq = Math.pow(0.5 * (Number(config.scale) || 72), 2);
 	const mergeTol = 0.1 * (Number(config.curveTolerance) || 0.3);
 
 	const newNfpEntries = [];
 	const cache = nfpCache || new Map();
+	const rotatedCache = (options && options.rotatedCache) ? options.rotatedCache : new Map();
+	const derivedNfpMap = new Map();
 
-	function getCachedOuterNfp(aPart, bPart) {
-		const key = nfpCacheKey(false, aPart.source, bPart.source, aPart.rotation, bPart.rotation);
-		if (cache.has(key)) return cache.get(key);
-		const nfp = computeOuterNfpFlat(aPart, bPart);
-		if (nfp) {
-			cache.set(key, nfp);
-			newNfpEntries.push([key, nfp]);
+	// Keep canonical unrotated geometry by source (for symmetry canonical NFP misses)
+	const baseBySource = new Map();
+	function registerBase(src) {
+		if (!baseBySource.has(src.source)) {
+			const hasHoles = Boolean(src.children && src.children.length > 0);
+			baseBySource.set(src.source, {
+				poly: src,
+				hasHoles
+			});
 		}
-		return nfp;
 	}
 
-	function getCachedInnerNfp(sheet, bPart) {
-		const key = nfpCacheKey(true, sheet.source, bPart.source, 0, bPart.rotation);
+	function getRotatedGeom(basePoly, angleDeg) {
+		const norm = normalizeAngle(angleDeg);
+		const key = basePoly.source + ':' + rotKey(norm);
+		let geom = rotatedCache.get(key);
+		if (!geom) {
+			const poly = norm === 0
+				? (basePoly.rotation === 0 ? basePoly : cloneTree(basePoly))
+				: rotatePolygon(basePoly, norm);
+			poly.source = basePoly.source;
+			poly.rotation = norm;
+			geom = {
+				poly,
+				bounds: getBounds(poly),
+				exactSegs: null,
+				partHull: null,
+				minLenSq: -1
+			};
+			rotatedCache.set(key, geom);
+		}
+		if (mergeLines && (geom.exactSegs === null || geom.minLenSq !== minLenSq)) {
+			geom.exactSegs = extractExactSegments(geom.poly, 0, 0, minLenSq);
+			geom.minLenSq = minLenSq;
+		}
+		if (isConvexHull && geom.partHull === null) {
+			geom.partHull = polygonHullFlat(polyToFlat(geom.poly));
+		}
+		return geom;
+	}
+
+	function getCachedOuterNfp(aEntry, bEntry) {
+		const aPoly = aEntry.geom.poly;
+		const bPoly = bEntry.geom.poly;
+		const aSource = aEntry.source;
+		const bSource = bEntry.source;
+		const aRot = aPoly.rotation;
+		const bRot = bPoly.rotation;
+
+		const exactKey = nfpCacheKey(false, aSource, bSource, aRot, bRot);
+		const hit = derivedNfpMap.get(exactKey);
+		if (hit !== undefined) return hit;
+
+		const aHasHoles = Boolean(aPoly.children && aPoly.children.length > 0);
+		const bHasHoles = Boolean(bPoly.children && bPoly.children.length > 0);
+		const spec = canonicalOuterNfpSpec(aSource, aHasHoles, aRot, bSource, bHasHoles, bRot);
+
+		let canonNfp = cache.get(spec.canonicalKey);
+		if (!canonNfp) {
+			const canonARec = baseBySource.get(spec.canonASource);
+			const canonBRec = baseBySource.get(spec.canonBSource);
+			if (canonARec && canonBRec) {
+				const canonA = canonARec.poly;
+				const canonB = getRotatedGeom(canonBRec.poly, spec.canonBRot).poly;
+				canonNfp = computeOuterNfpFlat(canonA, canonB);
+			} else {
+				canonNfp = computeOuterNfpFlat(aPoly, bPoly);
+				if (canonNfp) {
+					derivedNfpMap.set(exactKey, canonNfp);
+					cache.set(exactKey, canonNfp);
+					newNfpEntries.push([exactKey, canonNfp]);
+					return canonNfp;
+				}
+			}
+			if (canonNfp) {
+				cache.set(spec.canonicalKey, canonNfp);
+				newNfpEntries.push([spec.canonicalKey, canonNfp]);
+			}
+		}
+
+		if (!canonNfp) return null;
+
+		let derived;
+		if (spec.transform === 'identity') {
+			derived = canonNfp;
+		} else if (spec.transform === 'rotate') {
+			derived = rotateFlatShape(canonNfp, spec.angle);
+		} else {
+			derived = reflectRotateFlatShape(
+				canonNfp,
+				spec.angle,
+				aPoly[0].x,
+				aPoly[0].y,
+				bPoly[0].x,
+				bPoly[0].y
+			);
+		}
+		derivedNfpMap.set(exactKey, derived);
+		return derived;
+	}
+
+	function getCachedInnerNfp(sheet, bEntry) {
+		const bPoly = bEntry.geom.poly;
+		const key = nfpCacheKey(true, sheet.source, bEntry.source, 0, bPoly.rotation);
 		if (cache.has(key)) return cache.get(key);
-		const nfp = computeInnerNfpFlat(sheet, bPart, config);
-		// Cache null/empty only via sentinel? Safer to cache positive hits to avoid large null tables.
+		const nfp = computeInnerNfpFlat(sheet, bPoly, config);
 		if (nfp && nfp.length > 0) {
 			cache.set(key, nfp);
 			newNfpEntries.push([key, nfp]);
@@ -526,22 +672,19 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 		return nfp;
 	}
 
-	// Keep unrotated base geometry per part so rotation retries never accumulate float drift
+	// Build placement entries referencing cached rotated geometry
 	const partEntries = new Array(hydratedParts.length);
 	for (let i = 0; i < hydratedParts.length; i++) {
 		const src = hydratedParts[i];
+		registerBase(src);
 		const baseRot = normalizeAngle(src.rotation || 0);
-		// Assume src is already in its unrotated canonical frame
-		const rotated = rotatePolygon(src, baseRot);
-		rotated.source = src.source;
-		rotated.id = src.id;
-		rotated.rotation = baseRot;
+		const geom = getRotatedGeom(src, baseRot);
 		partEntries[i] = {
 			base: src,
+			id: src.id,
+			source: src.source,
 			baseRot,
-			poly: rotated,
-			bounds: getBounds(rotated),
-			exactSegs: mergeLines ? extractExactSegments(rotated, 0, 0, minLenSq) : null
+			geom
 		};
 	}
 
@@ -561,35 +704,39 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 		lastSheetArea = sheetarea;
 		fitness += sheetarea;
 
+		// Pre-count remaining items per source so we can skip union caching on last copy of a source
+		const remainingSourceCounts = new Map();
+		for (let i = 0; i < remaining.length; i++) {
+			const s = remaining[i].source;
+			remainingSourceCounts.set(s, (remainingSourceCounts.get(s) || 0) + 1);
+		}
+
 		const placed = [];
 		const placements = [];
 		const clipCache = new Map();
 
 		let allMinX = Infinity, allMaxX = -Infinity, allMinY = Infinity, allMaxY = -Infinity;
-		let placedHullPts = [];
+		let placedHullFlat = null;
 		const placedExactSegments = [];
 		let sheetMinWidth = 0;
 		let sheetMinArea = 0;
 
 		for (let i = 0; i < remaining.length; i++) {
-			let entry = remaining[i];
-			let part = entry.poly;
+			const entry = remaining[i];
+			const curLeft = (remainingSourceCounts.get(entry.source) || 1) - 1;
+			remainingSourceCounts.set(entry.source, curLeft);
+
+			let part = entry.geom.poly;
 			let sheetNfp = null;
 
 			// Try up to config.rotations distinct angles (fixes legacy 360/config.rotations bug)
 			for (let rStep = 0; rStep < rotationsCount; rStep++) {
 				if (rStep > 0) {
 					const targetAngle = normalizeAngle(entry.baseRot + rStep * rotStepDeg);
-					const rPoly = rotatePolygon(entry.base, targetAngle);
-					rPoly.source = entry.base.source;
-					rPoly.id = entry.base.id;
-					rPoly.rotation = targetAngle;
-					entry.poly = rPoly;
-					entry.bounds = getBounds(rPoly);
-					entry.exactSegs = mergeLines ? extractExactSegments(rPoly, 0, 0, minLenSq) : null;
-					part = rPoly;
+					entry.geom = getRotatedGeom(entry.base, targetAngle);
+					part = entry.geom.poly;
 				}
-				sheetNfp = getCachedInnerNfp(sheet, part);
+				sheetNfp = getCachedInnerNfp(sheet, entry);
 				if (sheetNfp && sheetNfp.length > 0) {
 					break;
 				}
@@ -616,65 +763,77 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 							position = {
 								x: px,
 								y: py,
-								id: part.id,
+								id: entry.id,
 								rotation: part.rotation,
-								source: part.source
+								source: entry.source
 							};
 						}
 					}
 				}
 				if (!position) continue;
 			} else {
-				// Build / extend union of placed outer NFPs via clipCache (with fixed index = placed.length!)
-				const clipKey = part.source + ':' + rotKey(part.rotation);
-				let combinedShapes = [];
-				let startIndex = 0;
+				// Build / extend union of placed outer NFPs via fused Rust combineAndDiff (with AABB culling)
+				const clipKey = entry.source + ':' + rotKey(part.rotation);
 				const cachedClip = clipCache.get(clipKey);
-				if (cachedClip) {
-					combinedShapes = cachedClip.shapes.slice();
-					startIndex = cachedClip.index;
-				}
+				const startIndex = cachedClip ? cachedClip.index : 0;
+				const cachedShapes = cachedClip ? cachedClip.shapes : [];
 
+				const newCount = placed.length - startIndex;
+				const newRawNfps = [];
+				const newShifts = new Float64Array(newCount * 2);
 				let nfpError = false;
+				let off = 0;
+
 				for (let j = startIndex; j < placed.length; j++) {
-					const outerNfp = getCachedOuterNfp(placed[j].poly, part);
+					const outerNfp = getCachedOuterNfp(placed[j], entry);
 					if (!outerNfp) {
 						nfpError = true;
 						break;
 					}
-					combinedShapes.push(shiftFlatShape(outerNfp, placements[j].x, placements[j].y));
+					newRawNfps.push(outerNfp);
+					newShifts[off++] = placements[j].x;
+					newShifts[off++] = placements[j].y;
 				}
 
 				if (nfpError) continue;
 
-				if (combinedShapes.length > 1 || (!cachedClip && combinedShapes.length === 1)) {
-					const unioned = backend.booleanUnion(combinedShapes);
-					if (!unioned || unioned.length === 0) continue;
-					combinedShapes = unioned;
+				const wantUnion = curLeft > 0;
+				const combinedRes = backend.combineAndDiff(sheetNfp, cachedShapes, newRawNfps, newShifts, wantUnion);
+				if (wantUnion) {
+					clipCache.set(clipKey, {
+						shapes: combinedRes.unioned !== null && combinedRes.unioned !== undefined ? combinedRes.unioned : cachedShapes,
+						index: placed.length
+					});
 				}
 
-				clipCache.set(clipKey, {
-					shapes: combinedShapes,
-					index: placed.length
-				});
-
-				// Difference feasible sheet inner NFP minus forbidden union of placed NFPs
-				const finalNfp = backend.booleanDifference(sheetNfp, combinedShapes);
+				const finalNfp = combinedRes.diff;
 				if (!finalNfp || finalNfp.length === 0) {
 					// Check degenerate exact-fit point/zero-area inner NFP
+					const forbiddenForCheck = wantUnion
+						? (clipCache.get(clipKey).shapes)
+						: cachedShapes;
 					let fallbackPos = null;
 					for (let j = 0; j < sheetNfp.length; j++) {
 						const outer = sheetNfp[j][0];
 						if (outer.length >= 2) {
 							const testX = outer[0];
 							const testY = outer[1];
-							if (!pointStrictlyInShapes(testX, testY, combinedShapes)) {
+							let insideNew = false;
+							if (!wantUnion && newRawNfps.length > 0) {
+								for (let m = 0; m < newRawNfps.length; m++) {
+									if (pointStrictlyInShapes(testX - newShifts[m * 2], testY - newShifts[m * 2 + 1], [newRawNfps[m]])) {
+										insideNew = true;
+										break;
+									}
+								}
+							}
+							if (!insideNew && !pointStrictlyInShapes(testX, testY, forbiddenForCheck)) {
 								fallbackPos = {
 									x: testX - part[0].x,
 									y: testY - part[0].y,
-									id: part.id,
+									id: entry.id,
 									rotation: part.rotation,
-									source: part.source
+									source: entry.source
 								};
 								break;
 							}
@@ -687,75 +846,136 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 					let minwidth = null;
 					let minx = null;
 					let miny = null;
-					const pb = entry.bounds;
+					const pb = entry.geom.bounds;
+					const exactSegs = entry.geom.exactSegs;
+					const canMerge = mergeLines && exactSegs && exactSegs.length > 0 && placedExactSegments.length > 0;
+					const mMinX = allMinX - mergeTol;
+					const mMaxX = allMaxX + mergeTol;
+					const mMinY = allMinY - mergeTol;
+					const mMaxY = allMaxY + mergeTol;
 
-					for (let j = 0; j < finalNfp.length; j++) {
-						const rings = finalNfp[j];
-						// Evaluate ALL feasible boundary contours (outer AND interior holes of feasible region!)
-						for (let r = 0; r < rings.length; r++) {
-							const ring = rings[r];
-							for (let k = 0; k < ring.length; k += 2) {
-								const sx = ring[k] - part[0].x;
-								const sy = ring[k + 1] - part[0].y;
-
-								let area;
-								let curWidth = 0;
-
-								if (placementType === 'gravity' || placementType === 'box') {
-									const uMinX = allMinX < (pb.x + sx) ? allMinX : (pb.x + sx);
-									const uMaxX = allMaxX > (pb.x + pb.width + sx) ? allMaxX : (pb.x + pb.width + sx);
-									const uMinY = allMinY < (pb.y + sy) ? allMinY : (pb.y + sy);
-									const uMaxY = allMaxY > (pb.y + pb.height + sy) ? allMaxY : (pb.y + pb.height + sy);
-									const w = uMaxX - uMinX;
-									const h = uMaxY - uMinY;
-									curWidth = w;
-									area = placementType === 'gravity' ? (w * 2 + h) : (w * h);
-								} else {
-									// convexhull ("Squeeze"): combine cached placed hull + candidate part vertices, run hull ONCE
-									const tmpLen = (placedHullPts.length + part.length) * 2;
-									const tmp = new Float64Array(tmpLen);
-									let off = 0;
-									for (let m = 0; m < placedHullPts.length; m++) {
-										tmp[off++] = placedHullPts[m].x;
-										tmp[off++] = placedHullPts[m].y;
-									}
-									for (let m = 0; m < part.length; m++) {
-										tmp[off++] = part[m].x + sx;
-										tmp[off++] = part[m].y + sy;
-									}
-									const hullFlat = polygonHullFlat(tmp);
-									area = Math.abs(flatPolygonArea(hullFlat));
-									const hb = flatRingBounds(hullFlat);
-									curWidth = hb.width;
+					if (isConvexHull) {
+						// Batch-evaluate ALL candidate positions in a single Rust N-API call!
+						let totalVerts = 0;
+						for (let j = 0; j < finalNfp.length; j++) {
+							const rings = finalNfp[j];
+							for (let r = 0; r < rings.length; r++) {
+								totalVerts += rings[r].length;
+							}
+						}
+						const candShifts = new Float64Array(totalVerts);
+						let cOff = 0;
+						const p0x = part[0].x;
+						const p0y = part[0].y;
+						for (let j = 0; j < finalNfp.length; j++) {
+							const rings = finalNfp[j];
+							for (let r = 0; r < rings.length; r++) {
+								const ring = rings[r];
+								for (let k = 0; k < ring.length; k += 2) {
+									candShifts[cOff++] = ring[k] - p0x;
+									candShifts[cOff++] = ring[k + 1] - p0y;
 								}
+							}
+						}
 
-								let merged = null;
-								if (mergeLines && entry.exactSegs && entry.exactSegs.length > 0 && placedExactSegments.length > 0) {
-									merged = computeMergedLength(placedExactSegments, entry.exactSegs, sx, sy, minLenSq, mergeTol);
+						const metrics = backend.evalConvexHullCandidates(placedHullFlat, entry.geom.partHull, candShifts);
+						const numCands = cOff >> 1;
+						for (let c = 0; c < numCands; c++) {
+							const sx = candShifts[c * 2];
+							const sy = candShifts[c * 2 + 1];
+							let area = metrics[c * 2];
+							const curWidth = metrics[c * 2 + 1];
+
+							let merged = null;
+							if (canMerge) {
+								const cMinX = pb.x + sx;
+								const cMaxX = cMinX + pb.width;
+								const cMinY = pb.y + sy;
+								const cMaxY = cMinY + pb.height;
+								if (cMaxX >= mMinX && cMinX <= mMaxX && cMaxY >= mMinY && cMinY <= mMaxY) {
+									merged = computeMergedLength(placedExactSegments, exactSegs, sx, sy, minLenSq, mergeTol);
 									area -= merged.totalLength * timeRatio;
 								}
+							}
 
-								const isBetter =
-									minarea === null ||
-									area < minarea ||
-									(GeometryUtil.almostEqual(minarea, area) && (minx === null || sx < minx)) ||
-									(GeometryUtil.almostEqual(minarea, area) && minx !== null && GeometryUtil.almostEqual(sx, minx) && sy < miny);
+							const isBetter =
+								minarea === null ||
+								area < minarea ||
+								(GeometryUtil.almostEqual(minarea, area) && (minx === null || sx < minx)) ||
+								(GeometryUtil.almostEqual(minarea, area) && minx !== null && GeometryUtil.almostEqual(sx, minx) && sy < miny);
 
-								if (isBetter) {
-									minarea = area;
-									minwidth = curWidth;
-									position = {
-										x: sx,
-										y: sy,
-										id: part.id,
-										source: part.source,
-										rotation: part.rotation
-									};
-									if (minx === null || sx < minx) minx = sx;
-									if (miny === null || sy < miny) miny = sy;
-									if (merged) {
-										position.mergedLength = merged.totalLength;
-										position.mergedSegments = merged.segments;
+							if (isBetter) {
+								minarea = area;
+								minwidth = curWidth;
+								position = {
+									x: sx,
+									y: sy,
+									id: entry.id,
+									source: entry.source,
+									rotation: part.rotation
+								};
+								if (minx === null || sx < minx) minx = sx;
+								if (miny === null || sy < miny) miny = sy;
+								if (merged) {
+									position.mergedLength = merged.totalLength;
+									position.mergedSegments = merged.segments;
+								}
+							}
+						}
+					} else {
+						const p0x = part[0].x;
+						const p0y = part[0].y;
+						const isGravity = placementType === 'gravity';
+						for (let j = 0; j < finalNfp.length; j++) {
+							const rings = finalNfp[j];
+							// Evaluate ALL feasible boundary contours (outer AND interior holes of feasible region!)
+							for (let r = 0; r < rings.length; r++) {
+								const ring = rings[r];
+								for (let k = 0; k < ring.length; k += 2) {
+									const sx = ring[k] - p0x;
+									const sy = ring[k + 1] - p0y;
+
+									const cMinX = pb.x + sx;
+									const cMaxX = cMinX + pb.width;
+									const cMinY = pb.y + sy;
+									const cMaxY = cMinY + pb.height;
+
+									const uMinX = allMinX < cMinX ? allMinX : cMinX;
+									const uMaxX = allMaxX > cMaxX ? allMaxX : cMaxX;
+									const uMinY = allMinY < cMinY ? allMinY : cMinY;
+									const uMaxY = allMaxY > cMaxY ? allMaxY : cMaxY;
+									const w = uMaxX - uMinX;
+									const h = uMaxY - uMinY;
+									let area = isGravity ? (w * 2 + h) : (w * h);
+
+									let merged = null;
+									if (canMerge && cMaxX >= mMinX && cMinX <= mMaxX && cMaxY >= mMinY && cMinY <= mMaxY) {
+										merged = computeMergedLength(placedExactSegments, exactSegs, sx, sy, minLenSq, mergeTol);
+										area -= merged.totalLength * timeRatio;
+									}
+
+									const isBetter =
+										minarea === null ||
+										area < minarea ||
+										(GeometryUtil.almostEqual(minarea, area) && (minx === null || sx < minx)) ||
+										(GeometryUtil.almostEqual(minarea, area) && minx !== null && GeometryUtil.almostEqual(sx, minx) && sy < miny);
+
+									if (isBetter) {
+										minarea = area;
+										minwidth = w;
+										position = {
+											x: sx,
+											y: sy,
+											id: entry.id,
+											source: entry.source,
+											rotation: part.rotation
+										};
+										if (minx === null || sx < minx) minx = sx;
+										if (miny === null || sy < miny) miny = sy;
+										if (merged) {
+											position.mergedLength = merged.totalLength;
+											position.mergedSegments = merged.segments;
+										}
 									}
 								}
 							}
@@ -780,7 +1000,7 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 			}
 
 			// Update running sheet bounds / hull / exact-segment index
-			const pb = entry.bounds;
+			const pb = entry.geom.bounds;
 			const pxMin = pb.x + position.x;
 			const pxMax = pxMin + pb.width;
 			const pyMin = pb.y + position.y;
@@ -790,28 +1010,30 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 			if (pyMin < allMinY) allMinY = pyMin;
 			if (pyMax > allMaxY) allMaxY = pyMax;
 
-			if (placementType === 'convexhull') {
-				const tmp = new Float64Array((placedHullPts.length + part.length) * 2);
-				let off = 0;
-				for (let m = 0; m < placedHullPts.length; m++) {
-					tmp[off++] = placedHullPts[m].x;
-					tmp[off++] = placedHullPts[m].y;
+			if (isConvexHull) {
+				const ph = entry.geom.partHull;
+				const prevLen = placedHullFlat ? placedHullFlat.length : 0;
+				const tmp = new Float64Array(prevLen + ph.length);
+				if (prevLen > 0) tmp.set(placedHullFlat, 0);
+				const dx = position.x;
+				const dy = position.y;
+				for (let m = 0; m < ph.length; m += 2) {
+					tmp[prevLen + m] = ph[m] + dx;
+					tmp[prevLen + m + 1] = ph[m + 1] + dy;
 				}
-				for (let m = 0; m < part.length; m++) {
-					tmp[off++] = part[m].x + position.x;
-					tmp[off++] = part[m].y + position.y;
-				}
-				const hullFlat = polygonHullFlat(tmp);
-				placedHullPts = flatToPoly(hullFlat);
+				placedHullFlat = polygonHullFlat(tmp);
 			}
 
-			if (mergeLines && entry.exactSegs && entry.exactSegs.length > 0) {
-				for (let m = 0; m < entry.exactSegs.length; m++) {
-					const s = entry.exactSegs[m];
-					const x1 = s.x1 + position.x;
-					const y1 = s.y1 + position.y;
-					const x2 = s.x2 + position.x;
-					const y2 = s.y2 + position.y;
+			if (mergeLines && entry.geom.exactSegs && entry.geom.exactSegs.length > 0) {
+				const ex = entry.geom.exactSegs;
+				const dx = position.x;
+				const dy = position.y;
+				for (let m = 0; m < ex.length; m++) {
+					const s = ex[m];
+					const x1 = s.x1 + dx;
+					const y1 = s.y1 + dy;
+					const x2 = s.x2 + dx;
+					const y2 = s.y2 + dy;
 					placedExactSegments.push({
 						x1,
 						y1,
@@ -838,8 +1060,7 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 				} else if (placementType === 'box') {
 					sheetMinArea = w * h;
 				} else {
-					const hullFlat = polygonHullFlat(polyToFlat(part));
-					sheetMinArea = Math.abs(flatPolygonArea(hullFlat));
+					sheetMinArea = Math.abs(flatPolygonArea(placedHullFlat));
 				}
 			}
 
@@ -872,7 +1093,7 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 	// High penalty for any parts that could not be placed on available sheets
 	const denom = totalsheetarea > 0 ? totalsheetarea : 1;
 	for (let i = 0; i < remaining.length; i++) {
-		fitness += 100000000 * (Math.abs(polygonAreaPoints(remaining[i].poly)) / denom);
+		fitness += 100000000 * (Math.abs(polygonAreaPoints(remaining[i].geom.poly)) / denom);
 	}
 
 	if (!Number.isFinite(fitness)) {
@@ -891,7 +1112,11 @@ function placeParts(sheetsInput, partsInput, config, nfpCache, onProgress) {
 module.exports = {
 	normalizeAngle,
 	rotKey,
+	exactCosSin,
 	nfpCacheKey,
+	canonicalOuterNfpSpec,
+	rotateFlatShape,
+	reflectRotateFlatShape,
 	serializePolyTree,
 	hydratePolyTree,
 	cloneTree,

@@ -171,7 +171,7 @@
 
 		var versionEl = document.querySelector('#package-version');
 		if (versionEl) {
-			versionEl.textContent = initData.version || '2.1.0';
+			versionEl.textContent = initData.version || '2.2.0';
 		}
 
 		// === View Isolation Helpers (`inert` + `aria-hidden`) ===
@@ -1491,9 +1491,14 @@
 					upsertHatchPattern(defs, hatchId, hue, psize, strokeW);
 
 					var partEl = partsLayer.querySelector('#part' + p.id);
+					if (partEl && partEl.getAttribute('data-source') !== String(p.source)) {
+						partEl.remove();
+						partEl = null;
+					}
 					if (!partEl) {
 						partEl = document.createElementNS(ns, 'g');
 						partEl.setAttribute('id', 'part' + p.id);
+						partEl.setAttribute('data-source', String(p.source));
 						part.svgelements.forEach(function (el, index) {
 							var node = el.cloneNode(false);
 							var tag = node.tagName ? node.tagName.toLowerCase() : '';
@@ -2055,7 +2060,7 @@
 			currentUpdateState = state;
 
 			var status = state.status || 'idle';
-			var curVer = state.currentVersion || (initData && initData.version) || '2.1.0';
+			var curVer = state.currentVersion || (initData && initData.version) || '2.2.0';
 			var newVer = state.availableVersion || '';
 			var isPortable = state.distribution === 'portable';
 			var isDev = state.distribution === 'dev';

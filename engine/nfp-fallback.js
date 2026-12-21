@@ -24,7 +24,7 @@ function flatToPoints(flat) {
 function pointsToFlat(pts, dx, dy) {
 	const ox = dx || 0;
 	const oy = dy || 0;
-	const out = new Array(pts.length * 2);
+	const out = new Float64Array(pts.length * 2);
 	for (let i = 0; i < pts.length; i++) {
 		out[i * 2] = pts[i][0] + ox;
 		out[i * 2 + 1] = pts[i][1] + oy;
@@ -92,16 +92,6 @@ function isStrictlyConvexCCW(pts) {
 	if (n < 3) return false;
 	if (signedArea(pts) <= AREA_EPS) return false;
 
-	let minX = pts[0][0], maxX = pts[0][0], minY = pts[0][1], maxY = pts[0][1];
-	for (let i = 1; i < n; i++) {
-		const x = pts[i][0], y = pts[i][1];
-		if (x < minX) minX = x;
-		if (x > maxX) maxX = x;
-		if (y < minY) minY = y;
-		if (y > maxY) maxY = y;
-	}
-	const scale = Math.max(maxX - minX, maxY - minY, 1);
-	const tol = CONVEX_EPS * scale * scale;
 	let totalAngle = 0;
 
 	for (let i = 0; i < n; i++) {
@@ -110,9 +100,13 @@ function isStrictlyConvexCCW(pts) {
 		const p2 = pts[(i + 2) % n];
 		const e1 = [p1[0] - p0[0], p1[1] - p0[1]];
 		const e2 = [p2[0] - p1[0], p2[1] - p1[1]];
+		const l1 = Math.hypot(e1[0], e1[1]);
+		const l2 = Math.hypot(e2[0], e2[1]);
+		if (l1 <= 1e-12 || l2 <= 1e-12) return false;
 		const c = crossVec(e1, e2);
-		if (c < -tol) return false;
 		const d = e1[0] * e2[0] + e1[1] * e2[1];
+		if (c < -CONVEX_EPS * l1 * l2) return false;
+		if (Math.abs(c) <= 1e-12 * l1 * l2 && d < 0) return false;
 		totalAngle += Math.atan2(c, d);
 	}
 	return Math.abs(totalAngle - Math.PI * 2) < 1e-3;
@@ -175,10 +169,14 @@ function minkowskiSumConvex(aCCW, bCCW) {
 			const bNext = b[(j + 1) % nb];
 			const ea = [aNext[0] - pa[0], aNext[1] - pa[1]];
 			const eb = [bNext[0] - pb[0], bNext[1] - pb[1]];
+			const la = Math.hypot(ea[0], ea[1]);
+			const lb = Math.hypot(eb[0], eb[1]);
 			const c = crossVec(ea, eb);
-			if (c > 1e-12) i++;
-			else if (c < -1e-12) j++;
-			else { i++; j++; }
+			const tol = 1e-11 * Math.max(la * lb, 1e-18);
+			if (c > tol) i++;
+			else if (c < -tol) j++;
+			else if (ea[0] * eb[0] + ea[1] * eb[1] >= 0) { i++; j++; }
+			else i++;
 		}
 	}
 
@@ -367,10 +365,15 @@ function normalizeShapesContours(shapes) {
 	const contours = [];
 	for (let i = 0; i < shapes.length; i++) {
 		const shape = shapes[i];
-		for (let j = 0; j < shape.length; j++) {
+		if (!shape || shape.length === 0) continue;
+		const outer = flatToPoints(shape[0]);
+		if (outer.length < 3 || Math.abs(signedArea(outer)) <= AREA_EPS) continue;
+		contours.push(ensureCCW(outer));
+		for (let j = 1; j < shape.length; j++) {
 			const pts = flatToPoints(shape[j]);
-			if (pts.length < 3) continue;
-			contours.push(j === 0 ? ensureCCW(pts) : ensureCW(pts));
+			if (pts.length >= 3 && Math.abs(signedArea(pts)) > AREA_EPS) {
+				contours.push(ensureCW(pts));
+			}
 		}
 	}
 	return contours;
@@ -469,10 +472,130 @@ function convexHull(pointsFlat) {
 	return pointsToFlat(hull, 0, 0);
 }
 
+function shapesBounds(shapes) {
+	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+	for (let i = 0; i < shapes.length; i++) {
+		const s = shapes[i];
+		for (let r = 0; r < s.length; r++) {
+			const flat = s[r];
+			for (let k = 0; k < flat.length; k += 2) {
+				const x = flat[k], y = flat[k + 1];
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
+			}
+		}
+	}
+	return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+}
+
+function flatBoundsShifted(flat, dx, dy) {
+	if (!flat || flat.length < 6) return null;
+	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+	for (let k = 0; k < flat.length; k += 2) {
+		const x = flat[k] + dx;
+		const y = flat[k + 1] + dy;
+		if (x < minX) minX = x;
+		if (x > maxX) maxX = x;
+		if (y < minY) minY = y;
+		if (y > maxY) maxY = y;
+	}
+	return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+}
+
+function shiftShapeFlat(shape, dx, dy) {
+	const out = new Array(shape.length);
+	for (let r = 0; r < shape.length; r++) {
+		const src = shape[r];
+		const dst = new Float64Array(src.length);
+		for (let k = 0; k < src.length; k += 2) {
+			dst[k] = src[k] + dx;
+			dst[k + 1] = src[k + 1] + dy;
+		}
+		out[r] = dst;
+	}
+	return out;
+}
+
+function combineAndDiff(sheetNfp, cachedClip, newNfps, newShifts, wantUnion) {
+	if (!sheetNfp || sheetNfp.length === 0) {
+		return { unioned: wantUnion ? [] : null, diff: [] };
+	}
+	const sb = shapesBounds(sheetNfp);
+	const combined = cachedClip ? cachedClip.slice() : [];
+	let addedNew = false;
+	const margin = 1e-6;
+
+	for (let i = 0; i < newNfps.length; i++) {
+		const shape = newNfps[i];
+		if (!shape || shape.length === 0) continue;
+		const dx = i * 2 < newShifts.length ? newShifts[i * 2] : 0;
+		const dy = i * 2 + 1 < newShifts.length ? newShifts[i * 2 + 1] : 0;
+		if (sb) {
+			const nb = flatBoundsShifted(shape[0], dx, dy);
+			if (nb && (nb[2] < sb[0] - margin || nb[0] > sb[2] + margin || nb[3] < sb[1] - margin || nb[1] > sb[3] + margin)) {
+				continue;
+			}
+		}
+		combined.push(shiftShapeFlat(shape, dx, dy));
+		addedNew = true;
+	}
+
+	if (combined.length === 0) {
+		return { unioned: wantUnion ? [] : null, diff: sheetNfp };
+	}
+
+	if (wantUnion) {
+		if (addedNew) {
+			const unioned = booleanUnion(combined);
+			if (!unioned || unioned.length === 0) {
+				return { unioned: [], diff: sheetNfp };
+			}
+			return { unioned, diff: booleanDifference(sheetNfp, unioned) };
+		}
+		return { unioned: null, diff: booleanDifference(sheetNfp, combined) };
+	}
+
+	return { unioned: null, diff: booleanDifference(sheetNfp, combined) };
+}
+
+function evalConvexHullCandidates(placedHullFlat, partHullFlat, candidatesFlat) {
+	const numCands = candidatesFlat.length >> 1;
+	const out = new Float64Array(numCands * 2);
+	const pLen = placedHullFlat.length;
+	const bLen = partHullFlat.length;
+	const tmp = new Float64Array(pLen + bLen);
+
+	for (let i = 0; i < numCands; i++) {
+		const sx = candidatesFlat[i * 2];
+		const sy = candidatesFlat[i * 2 + 1];
+		tmp.set(placedHullFlat, 0);
+		for (let j = 0; j < bLen; j += 2) {
+			tmp[pLen + j] = partHullFlat[j] + sx;
+			tmp[pLen + j + 1] = partHullFlat[j + 1] + sy;
+		}
+		const hull = convexHull(tmp);
+		let area = 0;
+		let minX = Infinity, maxX = -Infinity;
+		const hn = hull.length;
+		for (let j = 0, k = hn - 2; j < hn; k = j, j += 2) {
+			area += hull[k] * hull[j + 1] - hull[j] * hull[k + 1];
+			if (hull[j] < minX) minX = hull[j];
+			if (hull[j] > maxX) maxX = hull[j];
+		}
+		out[i * 2] = Math.abs(0.5 * area);
+		out[i * 2 + 1] = Number.isFinite(minX) ? (maxX - minX) : 0;
+	}
+	return out;
+}
+
 module.exports = {
 	calculateNfp,
 	booleanUnion,
 	booleanDifference,
+	combineAndDiff,
 	convexHull,
+	evalConvexHullCandidates,
 	isNative: false
 };

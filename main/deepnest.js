@@ -38,6 +38,8 @@
 		var GA = null;
 		var preparedParts = null;
 		var preparedSheets = null;
+		var preparedCatalog = null;
+		var catalogSentForRun = false;
 		var currentRunId = 0;
 		var progressCallback = null;
 		var displayCallback = null;
@@ -311,14 +313,19 @@
 			clipper.AddPath(Bc, inside ? ClipperLib.PolyType.ptClip : ClipperLib.PolyType.ptSubject, true);
 
 			var clipOp = inside ? ClipperLib.ClipType.ctIntersection : ClipperLib.ClipType.ctUnion;
+			var combinedHoles = [];
 			if (clipper.Execute(clipOp, combined, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero) && combined.length > 0) {
 				var largestArea = null;
 				for (i = 0; i < combined.length; i++) {
 					var n = toNestCoords(combined[i], config.clipperScale);
-					var sarea = Math.abs(GeometryUtil.polygonArea(n));
+					var rawArea = GeometryUtil.polygonArea(n);
+					var sarea = Math.abs(rawArea);
 					if (largestArea === null || sarea > largestArea) {
 						offset = n;
 						largestArea = sarea;
+					}
+					if (!inside && rawArea > 0 && sarea > config.curveTolerance * config.curveTolerance) {
+						combinedHoles.push(n);
 					}
 				}
 			}
@@ -339,8 +346,8 @@
 				}
 			}
 
-			if (!inside && holes.length > 0) {
-				offset.children = holes;
+			if (!inside && combinedHoles.length > 0) {
+				offset.children = combinedHoles;
 			}
 
 			return offset;
@@ -779,12 +786,12 @@
 				var indParts = new Array(ind.placement.length);
 				for (var j = 0; j < ind.placement.length; j++) {
 					var srcPoly = ind.placement[j];
-					// Plain JSON-safe wire object so Electron IPC structured clone never strips metadata or children
-					indParts[j] = serializePolyTree(srcPoly, {
+					// Compact reference into preparedCatalog (avoids serializing full polygon trees every generation!)
+					indParts[j] = {
 						id: srcPoly.id,
 						source: srcPoly.source,
 						rotation: ind.rotation[j]
-					});
+					};
 				}
 				individuals.push({
 					index: i,
@@ -793,12 +800,17 @@
 			}
 
 			if (individuals.length > 0) {
-				root.deepnestApi.nestEvaluateBatch({
+				var payload = {
 					runId: currentRunId,
 					sheets: preparedSheets,
 					individuals: individuals,
 					config: Object.assign({}, config)
-				});
+				};
+				if (!catalogSentForRun && preparedCatalog) {
+					payload.catalog = preparedCatalog;
+					catalogSentForRun = true;
+				}
+				root.deepnestApi.nestEvaluateBatch(payload);
 			}
 		}
 
@@ -902,22 +914,33 @@
 					return Math.abs(GeometryUtil.polygonArea(b)) - Math.abs(GeometryUtil.polygonArea(a));
 				});
 
+				preparedCatalog = [];
+				catalogSentForRun = false;
+				for (i = 0; i < preparedParts.length; i++) {
+					if (!preparedParts[i].collapsed) {
+						preparedCatalog.push({
+							source: i,
+							poly: serializePolyTree(preparedParts[i].polygontree, { source: i, rotation: 0 })
+						});
+					}
+				}
+
 				preparedSheets = [];
 				var sid = 0;
 				for (i = 0; i < preparedParts.length; i++) {
 					if (preparedParts[i].sheet && !preparedParts[i].collapsed) {
 						for (var sj = 0; sj < preparedParts[i].quantity; sj++) {
-							preparedSheets.push(serializePolyTree(preparedParts[i].polygontree, {
+							preparedSheets.push({
 								id: sid++,
-								source: i,
-								rotation: 0
-							}));
+								source: i
+							});
 						}
 					}
 				}
 
 				GA = new GeneticAlgorithm(adam, config);
 			} else {
+				catalogSentForRun = false;
 				for (var ri = 0; ri < GA.population.length; ri++) {
 					GA.population[ri].processing = false;
 				}
@@ -1014,6 +1037,8 @@
 			GA = null;
 			preparedParts = null;
 			preparedSheets = null;
+			preparedCatalog = null;
+			catalogSentForRun = false;
 			this.nests.length = 0;
 			progressCallback = null;
 			displayCallback = null;
@@ -1103,6 +1128,16 @@
 		];
 	};
 
+	function genomeSignature(ind) {
+		var parts = ind.placement;
+		var rots = ind.rotation;
+		var sig = new Array(parts.length);
+		for (var i = 0; i < parts.length; i++) {
+			sig[i] = parts[i].id + '@' + (Math.round((rots[i] || 0) * 100) / 100);
+		}
+		return sig.join(',');
+	}
+
 	GeneticAlgorithm.prototype.generation = function () {
 		this.population.sort(function (a, b) {
 			return a.fitness - b.fitness;
@@ -1117,14 +1152,27 @@
 			evaluated: true,
 			processing: false
 		}];
+		var seenSignatures = new Set();
+		seenSignatures.add(genomeSignature(elite));
+
+		var pushUnique = function (ga, candidate) {
+			var cur = candidate;
+			var sig = genomeSignature(cur);
+			for (var tries = 0; tries < 4 && seenSignatures.has(sig); tries++) {
+				cur = ga.mutate(cur);
+				sig = genomeSignature(cur);
+			}
+			seenSignatures.add(sig);
+			newpopulation.push(cur);
+		};
 
 		while (newpopulation.length < this.population.length) {
 			var male = this.randomWeightedIndividual();
 			var female = this.randomWeightedIndividual(male);
 			var children = this.mate(male, female);
-			newpopulation.push(this.mutate(children[0]));
+			pushUnique(this, this.mutate(children[0]));
 			if (newpopulation.length < this.population.length) {
-				newpopulation.push(this.mutate(children[1]));
+				pushUnique(this, this.mutate(children[1]));
 			}
 		}
 

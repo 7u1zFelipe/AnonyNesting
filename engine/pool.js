@@ -20,6 +20,10 @@ class LRUCache {
 		return this.map.has(key);
 	}
 
+	peek(key) {
+		return this.map.get(key);
+	}
+
 	get(key) {
 		if (!this.map.has(key)) {
 			this.misses++;
@@ -54,6 +58,22 @@ class LRUCache {
 	}
 }
 
+function wireVertCount(wire) {
+	if (!wire) return 0;
+	const pts = Array.isArray(wire) ? wire : wire.points;
+	let count = Array.isArray(pts) ? pts.length : 0;
+	if (Array.isArray(wire.children)) {
+		for (let i = 0; i < wire.children.length; i++) {
+			count += wireVertCount(wire.children[i]);
+		}
+	}
+	return count;
+}
+
+function wireHasHoles(wire) {
+	return Boolean(wire && Array.isArray(wire.children) && wire.children.length > 0);
+}
+
 class NestingPool {
 	constructor(options) {
 		const opts = options || {};
@@ -65,6 +85,18 @@ class NestingPool {
 		this.nextJobId = 1;
 		this.lastProgressEmit = 0;
 		this.destroyed = false;
+		this._catalogVersion = 0;
+		this._catalogSignature = '';
+		this._catalogEntries = [];
+		this._catalogMeta = new Map();
+		if (opts.prewarm === true) {
+			this._ensureWorkers(this.desiredThreads);
+		}
+	}
+
+	prewarm(threads) {
+		if (this.destroyed) return;
+		this._ensureWorkers(threads !== undefined ? threads : this.desiredThreads);
 	}
 
 	_spawnWorker() {
@@ -73,7 +105,8 @@ class NestingPool {
 			worker: w,
 			busy: false,
 			job: null,
-			knownKeys: new Set()
+			knownKeys: new Set(),
+			catalogVersion: 0
 		};
 		w.on('message', (msg) => this._handleMessage(slot, msg));
 		w.on('error', (err) => this._handleWorkerError(slot, err));
@@ -180,19 +213,117 @@ class NestingPool {
 		}
 	}
 
-	_collectMissingNfps(individuals, sheets) {
+	_prepareBatchData(catalogInput, sheetsInput, individualsInput) {
+		const catalogMap = new Map();
+		const addToCatalog = (source, rawPoly) => {
+			if (source === undefined || catalogMap.has(source)) return;
+			const wire = placement.serializePolyTree(rawPoly, { source, rotation: 0 });
+			if (wire) {
+				catalogMap.set(source, wire);
+			}
+		};
+
+		const hasExplicitCatalog = Boolean(catalogInput);
+		if (Array.isArray(catalogInput)) {
+			for (let i = 0; i < catalogInput.length; i++) {
+				const entry = catalogInput[i];
+				if (!entry) continue;
+				const src = entry.source !== undefined ? entry.source : entry[0];
+				const raw = entry.poly !== undefined ? entry.poly : entry[1];
+				if (src !== undefined && raw) {
+					catalogMap.set(src, placement.serializePolyTree(raw, { source: src, rotation: 0 }));
+				}
+			}
+		} else if (catalogInput && typeof catalogInput === 'object') {
+			const keys = Object.keys(catalogInput);
+			for (let i = 0; i < keys.length; i++) {
+				const src = Number(keys[i]);
+				const key = Number.isNaN(src) ? keys[i] : src;
+				catalogMap.set(key, placement.serializePolyTree(catalogInput[keys[i]], { source: key, rotation: 0 }));
+			}
+		} else if (this._catalogEntries.length > 0) {
+			// Reuse cached catalog on subsequent generations when sender omits payload.catalog
+			for (let i = 0; i < this._catalogEntries.length; i++) {
+				const entry = this._catalogEntries[i];
+				catalogMap.set(entry.source, entry.poly);
+			}
+		}
+
+		const compactSheets = [];
+		for (let i = 0; i < sheetsInput.length; i++) {
+			const s = sheetsInput[i];
+			if (!s) continue;
+			if (!Array.isArray(s) && !Array.isArray(s.points) && s.source !== undefined && catalogMap.has(s.source)) {
+				compactSheets.push({ id: s.id, source: s.source });
+			} else {
+				addToCatalog(s.source, s);
+				compactSheets.push({ id: s.id, source: s.source });
+			}
+		}
+
+		const compactIndividuals = [];
+		for (let i = 0; i < individualsInput.length; i++) {
+			const ind = individualsInput[i];
+			const parts = ind.parts || [];
+			const compactParts = new Array(parts.length);
+			for (let j = 0; j < parts.length; j++) {
+				const p = parts[j];
+				const rot = placement.normalizeAngle(p.rotation || 0);
+				if (!Array.isArray(p) && !Array.isArray(p.points) && p.source !== undefined && catalogMap.has(p.source)) {
+					compactParts[j] = { id: p.id, source: p.source, rotation: rot };
+				} else {
+					addToCatalog(p.source, p);
+					compactParts[j] = { id: p.id, source: p.source, rotation: rot };
+				}
+			}
+			compactIndividuals.push({
+				index: ind.index,
+				parts: compactParts
+			});
+		}
+
+		// Compute fast structural signature only when explicit catalog or inline polygons may have changed
+		if (hasExplicitCatalog || this._catalogVersion === 0 || catalogMap.size !== this._catalogMeta.size) {
+			const entries = [];
+			const meta = new Map();
+			const sigParts = [];
+			const sortedKeys = Array.from(catalogMap.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+			for (let i = 0; i < sortedKeys.length; i++) {
+				const src = sortedKeys[i];
+				const wire = catalogMap.get(src);
+				const vc = wireVertCount(wire);
+				const hh = wireHasHoles(wire);
+				const p0 = wire.points && wire.points[0] ? wire.points[0] : { x: 0, y: 0 };
+				entries.push({ source: src, poly: wire });
+				meta.set(src, { verts: vc, hasHoles: hh });
+				sigParts.push(src + ':' + vc + ':' + (hh ? 1 : 0) + ':' + p0.x.toFixed(4) + ',' + p0.y.toFixed(4));
+			}
+			const signature = sigParts.join('|');
+			if (signature !== this._catalogSignature || this._catalogVersion === 0) {
+				this._catalogVersion++;
+				this._catalogSignature = signature;
+				this._catalogEntries = entries;
+				this._catalogMeta = meta;
+			}
+		}
+
+		return { compactSheets, compactIndividuals };
+	}
+
+	_collectMissingNfps(compactIndividuals, compactSheets) {
 		const seen = new Set();
 		const tasks = [];
+		const metaMap = this._catalogMeta;
 
-		for (let indIdx = 0; indIdx < individuals.length; indIdx++) {
-			const ind = individuals[indIdx];
-			const parts = ind.parts;
-			// Inner NFPs for every unique (sheet.source, part.source, rot)
-			for (let s = 0; s < sheets.length; s++) {
-				const sheet = sheets[s];
+		for (let indIdx = 0; indIdx < compactIndividuals.length; indIdx++) {
+			const parts = compactIndividuals[indIdx].parts;
+			// Inner NFPs for every unique (sheet.source, part.source, bRot)
+			for (let s = 0; s < compactSheets.length; s++) {
+				const sheet = compactSheets[s];
+				const sMeta = metaMap.get(sheet.source) || { verts: 4, hasHoles: false };
 				for (let i = 0; i < parts.length; i++) {
 					const part = parts[i];
-					const bRot = placement.normalizeAngle(part.rotation);
+					const bRot = part.rotation;
 					const key = placement.nfpCacheKey(true, sheet.source, part.source, 0, bRot);
 					if (!seen.has(key)) {
 						seen.add(key);
@@ -200,26 +331,36 @@ class NestingPool {
 							this.cache.hits++;
 						} else {
 							this.cache.misses++;
+							const bMeta = metaMap.get(part.source) || { verts: 4, hasHoles: false };
 							tasks.push({
 								key,
 								inner: true,
-								A: sheet,
-								B: part,
+								aSource: sheet.source,
+								bSource: part.source,
 								aRot: 0,
-								bRot
+								bRot,
+								weight: sMeta.verts * bMeta.verts + (sMeta.hasHoles ? 500 : 0)
 							});
 						}
 					}
 				}
 			}
-			// Outer NFPs for unique ordered pairs (A, B) present in the individual
+			// Canonical outer NFPs using rotation + reflection symmetry (~5-11x fewer tasks!)
 			for (let i = 0; i < parts.length; i++) {
 				const B = parts[i];
-				const bRot = placement.normalizeAngle(B.rotation);
+				const bMeta = metaMap.get(B.source) || { verts: 4, hasHoles: false };
 				for (let j = 0; j < i; j++) {
 					const A = parts[j];
-					const aRot = placement.normalizeAngle(A.rotation);
-					const key = placement.nfpCacheKey(false, A.source, B.source, aRot, bRot);
+					const aMeta = metaMap.get(A.source) || { verts: 4, hasHoles: false };
+					const spec = placement.canonicalOuterNfpSpec(
+						A.source,
+						aMeta.hasHoles,
+						A.rotation,
+						B.source,
+						bMeta.hasHoles,
+						B.rotation
+					);
+					const key = spec.canonicalKey;
 					if (!seen.has(key)) {
 						seen.add(key);
 						if (this.cache.has(key)) {
@@ -229,10 +370,11 @@ class NestingPool {
 							tasks.push({
 								key,
 								inner: false,
-								A,
-								B,
-								aRot,
-								bRot
+								aSource: spec.canonASource,
+								bSource: spec.canonBSource,
+								aRot: 0,
+								bRot: spec.canonBRot,
+								weight: aMeta.verts * bMeta.verts + ((aMeta.hasHoles || bMeta.hasHoles) ? 500 : 0)
 							});
 						}
 					}
@@ -240,15 +382,18 @@ class NestingPool {
 			}
 		}
 
+		// Longest-Processing-Time-First ordering for optimal multi-core load balance
+		tasks.sort((a, b) => b.weight - a.weight);
 		return tasks;
 	}
 
-	_computeCacheDelta(slot, individuals, sheets) {
+	_computeCacheDelta(slot, compactIndividuals, compactSheets) {
 		const delta = [];
 		const added = new Set();
+		const metaMap = this._catalogMeta;
 		const pushKey = (key) => {
 			if (added.has(key) || slot.knownKeys.has(key)) return;
-			const val = this.cache.get(key);
+			const val = this.cache.peek(key);
 			if (val !== undefined) {
 				added.add(key);
 				delta.push([key, val]);
@@ -256,16 +401,26 @@ class NestingPool {
 			}
 		};
 
-		for (let indIdx = 0; indIdx < individuals.length; indIdx++) {
-			const parts = individuals[indIdx].parts;
+		for (let indIdx = 0; indIdx < compactIndividuals.length; indIdx++) {
+			const parts = compactIndividuals[indIdx].parts;
 			for (let i = 0; i < parts.length; i++) {
 				const p = parts[i];
-				for (let s = 0; s < sheets.length; s++) {
-					pushKey(placement.nfpCacheKey(true, sheets[s].source, p.source, 0, p.rotation));
+				const pMeta = metaMap.get(p.source) || { verts: 4, hasHoles: false };
+				for (let s = 0; s < compactSheets.length; s++) {
+					pushKey(placement.nfpCacheKey(true, compactSheets[s].source, p.source, 0, p.rotation));
 				}
 				for (let j = 0; j < i; j++) {
 					const a = parts[j];
-					pushKey(placement.nfpCacheKey(false, a.source, p.source, a.rotation, p.rotation));
+					const aMeta = metaMap.get(a.source) || { verts: 4, hasHoles: false };
+					const spec = placement.canonicalOuterNfpSpec(
+						a.source,
+						aMeta.hasHoles,
+						a.rotation,
+						p.source,
+						pMeta.hasHoles,
+						p.rotation
+					);
+					pushKey(spec.canonicalKey);
 				}
 			}
 		}
@@ -274,10 +429,11 @@ class NestingPool {
 
 	/**
 	 * Evaluates a batch of individuals in parallel across worker_threads.
-	 * Phase 1: Parallel NFP precomputation (0.0 .. 0.5)
+	 * Accepts either compact `{ catalog, sheets, individuals }` or legacy full-polygon payloads.
+	 * Phase 1: Parallel canonical NFP precomputation with dynamic work-stealing (0.0 .. 0.5)
 	 * Phase 2: Parallel placement evaluation (0.5 .. 1.0)
 	 */
-	async evaluateBatch({ runId, individuals, sheets, config }, { onResult, onProgress, onError } = {}) {
+	async evaluateBatch({ runId, catalog, individuals, sheets, config }, { onResult, onProgress, onError } = {}) {
 		if (this.destroyed) return;
 		if (typeof runId === 'number') {
 			this.runId = runId;
@@ -291,66 +447,110 @@ class NestingPool {
 			return;
 		}
 
-		// Normalize into plain JSON-safe wire objects so worker_threads structured clone preserves metadata & children
-		const wireSheets = sheets.map((s) => placement.serializePolyTree(s));
-		const wireIndividuals = individuals.map((ind) => ({
-			index: ind.index,
-			parts: ind.parts.map((p) => placement.serializePolyTree(p))
-		}));
+		const { compactSheets, compactIndividuals } = this._prepareBatchData(catalog, sheets || [], individuals);
 
-		// Phase 1: Parallel NFP precomputation
-		const tasks = this._collectMissingNfps(wireIndividuals, wireSheets);
+		// Phase 1: Parallel canonical NFP precomputation with dynamic micro-batch work-stealing
+		const tasks = this._collectMissingNfps(compactIndividuals, compactSheets);
 		if (tasks.length > 0) {
-			const numChunks = Math.min(threads, tasks.length);
-			const chunks = Array.from({ length: numChunks }, () => []);
-			for (let i = 0; i < tasks.length; i++) {
-				chunks[i % numChunks].push(tasks[i]);
-			}
-
-			const doneCounts = new Array(numChunks).fill(0);
 			const totalTasks = tasks.length;
+			let nextIdx = 0;
+			let completedTasks = 0;
+			let fatalError = null;
+			const activeChunkDone = new Map();
 
-			const nfpPromises = chunks.map((chunk, chunkIdx) => {
-				const slot = this.workers[chunkIdx];
-				const jobId = this.nextJobId++;
-				return new Promise((resolve, reject) => {
-					slot.busy = true;
-					slot.job = {
-						jobId,
-						resolve,
-						reject,
-						onProgress: (done) => {
-							doneCounts[chunkIdx] = done;
-							let sum = 0;
-							for (let k = 0; k < doneCounts.length; k++) sum += doneCounts[k];
-							this._emitProgress(onProgress, activeRunId, 0.5 * (sum / totalTasks), false);
-						}
-					};
-					slot.worker.postMessage({
-						type: 'compute-nfps',
-						runId: activeRunId,
-						jobId,
-						tasks: chunk,
-						config
-					});
-				});
-			});
+			const emitNfpProgress = () => {
+				let sum = completedTasks;
+				for (const v of activeChunkDone.values()) sum += v;
+				this._emitProgress(onProgress, activeRunId, 0.5 * (sum / totalTasks), false);
+			};
 
 			try {
-				await Promise.all(nfpPromises);
+				await new Promise((resolveAll, rejectAll) => {
+					let inFlight = 0;
+
+					const dispatch = () => {
+						if (fatalError || activeRunId !== this.runId) {
+							if (inFlight === 0) {
+								if (fatalError) rejectAll(fatalError);
+								else resolveAll();
+							}
+							return;
+						}
+						while (nextIdx < totalTasks) {
+							const slot = this._acquireIdleWorker();
+							if (!slot) break;
+							const remaining = totalTasks - nextIdx;
+							const batchSize = Math.max(1, Math.min(8, Math.ceil(remaining / (threads * 3))));
+							const chunk = tasks.slice(nextIdx, nextIdx + batchSize);
+							nextIdx += chunk.length;
+
+							const jobId = this.nextJobId++;
+							const needCatalog = slot.catalogVersion !== this._catalogVersion;
+							if (needCatalog) {
+								slot.catalogVersion = this._catalogVersion;
+							}
+							inFlight++;
+							activeChunkDone.set(jobId, 0);
+							slot.busy = true;
+							slot.job = {
+								jobId,
+								onProgress: (done) => {
+									activeChunkDone.set(jobId, done);
+									emitNfpProgress();
+								},
+								resolve: () => {
+									activeChunkDone.delete(jobId);
+									completedTasks += chunk.length;
+									inFlight--;
+									emitNfpProgress();
+									if (nextIdx >= totalTasks && inFlight === 0) {
+										resolveAll();
+									} else {
+										dispatch();
+									}
+								},
+								reject: (err) => {
+									activeChunkDone.delete(jobId);
+									inFlight--;
+									if (!fatalError) fatalError = err;
+									if (inFlight === 0) {
+										rejectAll(fatalError);
+									}
+								}
+							};
+							const msg = {
+								type: 'compute-nfps',
+								runId: activeRunId,
+								jobId,
+								tasks: chunk,
+								config
+							};
+							if (needCatalog) {
+								msg.catalogVersion = this._catalogVersion;
+								msg.catalog = this._catalogEntries;
+							}
+							slot.worker.postMessage(msg);
+						}
+						if (nextIdx >= totalTasks && inFlight === 0) {
+							resolveAll();
+						}
+					};
+					dispatch();
+				});
 			} catch (err) {
 				if (activeRunId === this.runId && onError) {
 					onError(err);
 				}
 				return;
 			}
-			if (activeRunId !== this.runId) return;
+
+			if (fatalError || activeRunId !== this.runId) return;
 		}
 
 		this._emitProgress(onProgress, activeRunId, 0.5, true);
 
-		// Phase 2: Parallel placement evaluation
-		const queue = wireIndividuals.slice();
+		// Phase 2: Parallel placement evaluation (compact references + canonical cache deltas)
+		const queue = compactIndividuals.slice();
 		const totalInd = queue.length;
 		const activeProgress = new Map();
 		let completed = 0;
@@ -376,7 +576,11 @@ class NestingPool {
 					if (!slot) break;
 					const ind = queue.shift();
 					const jobId = this.nextJobId++;
-					const cacheDelta = this._computeCacheDelta(slot, [ind], wireSheets);
+					const needCatalog = slot.catalogVersion !== this._catalogVersion;
+					if (needCatalog) {
+						slot.catalogVersion = this._catalogVersion;
+					}
+					const cacheDelta = this._computeCacheDelta(slot, [ind], compactSheets);
 					activeProgress.set(ind.index, 0);
 					slot.busy = true;
 					slot.job = {
@@ -419,16 +623,21 @@ class NestingPool {
 							dispatchNext();
 						}
 					};
-					slot.worker.postMessage({
+					const msg = {
 						type: 'place',
 						runId: activeRunId,
 						jobId,
 						index: ind.index,
-						sheets: wireSheets,
+						sheets: compactSheets,
 						parts: ind.parts,
 						config,
 						cacheDelta
-					});
+					};
+					if (needCatalog) {
+						msg.catalogVersion = this._catalogVersion;
+						msg.catalog = this._catalogEntries;
+					}
+					slot.worker.postMessage(msg);
 				}
 			};
 			dispatchNext();
@@ -466,8 +675,13 @@ class NestingPool {
 	async reset() {
 		await this.stop();
 		this.cache.clear();
+		this._catalogVersion = 0;
+		this._catalogSignature = '';
+		this._catalogEntries = [];
+		this._catalogMeta.clear();
 		for (let i = 0; i < this.workers.length; i++) {
 			this.workers[i].knownKeys.clear();
+			this.workers[i].catalogVersion = 0;
 			this.workers[i].worker.postMessage({ type: 'clear-cache' });
 		}
 	}

@@ -440,6 +440,7 @@ if (!gotLock) {
 		pool.evaluateBatch(
 			{
 				runId,
+				catalog: payload.catalog,
 				individuals: payload.individuals,
 				sheets: payload.sheets,
 				config: payload.config || settingsCache || DEFAULT_CONFIG
@@ -575,8 +576,9 @@ if (!gotLock) {
 	});
 
 	app.whenReady().then(() => {
-		loadSettingsSync();
+		const loaded = loadSettingsSync();
 		cleanLegacyCache();
+		pool.prewarm(loaded.threads);
 		createMainWindow();
 	});
 
