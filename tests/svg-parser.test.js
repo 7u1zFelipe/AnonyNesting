@@ -119,3 +119,144 @@ test('SvgParser.imagePaths uses file:/// URL and skips data:/http: URIs', () => 
 	assert.equal(imgData.attrs.href, 'data:image/png;base64,AAAA');
 	assert.equal(imgData.attrs['data-href'], undefined);
 });
+
+test('GeometryUtil Bezier and Arc linearization terminates safely on degenerate CAD/DXF inputs', () => {
+	const GeometryUtil = require('../main/util/geometryutil.js');
+
+	const samePts = GeometryUtil.Arc.linearize({ x: 10, y: 10 }, { x: 10, y: 10 }, 20, 20, 0, 0, 1, 0.5);
+	assert.ok(Array.isArray(samePts) && samePts.length >= 2);
+
+	const zeroRx = GeometryUtil.Arc.linearize({ x: 0, y: 0 }, { x: 10, y: 0 }, 0, 20, 0, 0, 1, 0.5);
+	assert.deepEqual(zeroRx, [{ x: 0, y: 0 }, { x: 10, y: 0 }]);
+
+	const zeroTol = GeometryUtil.Arc.linearize({ x: 0, y: 0 }, { x: 10, y: 0 }, 10, 10, 0, 0, 1, 0);
+	assert.ok(Array.isArray(zeroTol) && zeroTol.length >= 2);
+
+	const centerOvershoot = GeometryUtil.Arc.svgToCenter({ x: 0, y: 0 }, { x: 20, y: 1e-16 }, 10, 10, 0, 0, 1);
+	assert.ok(centerOvershoot && Number.isFinite(centerOvershoot.extent));
+
+	const nanCubic = GeometryUtil.CubicBezier.linearize(
+		{ x: 0, y: 0 },
+		{ x: 10, y: NaN },
+		{ x: 5, y: 5 },
+		{ x: 5, y: 5 },
+		0.5
+	);
+	assert.deepEqual(nanCubic, []);
+
+	const nanQuad = GeometryUtil.QuadraticBezier.linearize(
+		{ x: 0, y: 0 },
+		{ x: NaN, y: 5 },
+		{ x: 10, y: 0 },
+		0.5
+	);
+	assert.deepEqual(nanQuad, []);
+});
+
+test('SvgParser.mergeLines merges chained DXF segments cleanly without O(K^2) hang', () => {
+	const SvgParser = require('../main/svgparser.js');
+	SvgParser.config({ tolerance: 2 });
+
+	const makeSegList = (init) => {
+		const list = init.map((s) => ({ ...s }));
+		list.getItem = (i) => list[i];
+		list.initialize = (item) => { list.length = 0; list.push(item); };
+		list.appendItem = (item) => { list.push(item); };
+		list.replaceItem = (item, i) => { list[i] = item; };
+		list.insertItemBefore = (item, i) => { list.splice(i, 0, item); };
+		list.removeItem = (i) => { list.splice(i, 1); };
+		Object.defineProperty(list, 'numberOfItems', { get: () => list.length, configurable: true });
+		return list;
+	};
+
+	const root = {
+		tagName: 'svg',
+		attrs: {},
+		childNodes: [],
+		children: [],
+		getAttribute: () => null,
+		removeChild(el) {
+			const idx = this.childNodes.indexOf(el);
+			if (idx >= 0) this.childNodes.splice(idx, 1);
+			const cidx = this.children.indexOf(el);
+			if (cidx >= 0) this.children.splice(cidx, 1);
+			el.parentNode = null;
+			return el;
+		},
+		appendChild(el) {
+			el.parentNode = this;
+			this.childNodes.push(el);
+			this.children.push(el);
+			return el;
+		}
+	};
+
+	const makeMockPath = (initSegs) => {
+		const el = {
+			tagName: 'path',
+			attrs: {},
+			childNodes: [],
+			children: [],
+			parentNode: root,
+			pathSegList: makeSegList(initSegs || []),
+			getAttribute: (k) => el.attrs[k] || null,
+			setAttribute: (k, v) => { el.attrs[k] = String(v); },
+			createSVGPathSegMovetoAbs: (x, y) => ({ pathSegType: 2, pathSegTypeAsLetter: 'M', x, y }),
+			createSVGPathSegLinetoAbs: (x, y) => ({ pathSegType: 4, pathSegTypeAsLetter: 'L', x, y }),
+			createSVGPathSegClosePath: () => ({ pathSegType: 1, pathSegTypeAsLetter: 'z' }),
+			cloneNode: () => {
+				const clone = makeMockPath(el.pathSegList.slice());
+				return clone;
+			}
+		};
+		return el;
+	};
+
+	root.ownerDocument = {
+		createElementNS: (_ns, tag) => {
+			if (tag === 'path') {
+				return makeMockPath([]);
+			}
+			return { tagName: tag, childNodes: [], children: [] };
+		}
+	};
+
+	const N = 200;
+	for (let i = 0; i < N; i++) {
+		const a = (i / N) * Math.PI * 2;
+		const b = (((i + 1) % N) / N) * Math.PI * 2;
+		root.appendChild(makeMockPath([
+			{ pathSegType: 2, pathSegTypeAsLetter: 'M', x: Math.cos(a) * 50, y: Math.sin(a) * 50 },
+			{ pathSegType: 4, pathSegTypeAsLetter: 'L', x: Math.cos(b) * 50, y: Math.sin(b) * 50 }
+		]));
+	}
+
+	const t0 = Date.now();
+	SvgParser.mergeLines(root);
+	const elapsed = Date.now() - t0;
+
+	assert.ok(elapsed < 1000, `mergeLines took too long: ${elapsed}ms`);
+	assert.equal(root.children.length, 1);
+	assert.equal(root.children[0].pathSegList.numberOfItems, 2 * N + 1);
+});
+
+test('main.js persists lastFileDir for CAD import and export dialogs', () => {
+	const fs = require('fs');
+	const path = require('path');
+	const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+	const polyfillSrc = fs.readFileSync(path.join(__dirname, '..', 'main', 'util', 'pathsegpolyfill.js'), 'utf8');
+
+	assert.ok(mainSrc.includes("lastFileDir: ''"));
+	assert.ok(mainSrc.includes("'lastFileDir'"));
+	assert.ok(mainSrc.includes('function getDialogInitialDir('));
+	assert.ok(mainSrc.includes('async function rememberFileDir('));
+	assert.ok(mainSrc.includes('openOpts.defaultPath = initialDir'));
+	assert.ok(mainSrc.includes('defaultPath: initialDir ? path.join(initialDir, defaultFilename) : defaultFilename'));
+	assert.ok(mainSrc.includes('const filePath = result.filePaths[0];\r\n\t\tawait rememberFileDir(filePath);') ||
+		mainSrc.includes('const filePath = result.filePaths[0];\n\t\tawait rememberFileDir(filePath);'));
+	assert.ok(mainSrc.includes('const filePath = result.filePath;\r\n\t\tawait rememberFileDir(filePath);') ||
+		mainSrc.includes('const filePath = result.filePath;\n\t\tawait rememberFileDir(filePath);'));
+	assert.ok(mainSrc.includes('prevDir'));
+	assert.ok(polyfillSrc.includes('source._currentIndex <= prevIndex'));
+});
+

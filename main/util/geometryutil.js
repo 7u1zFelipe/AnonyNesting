@@ -191,18 +191,25 @@
 			
 			// turn Bezier into line segments via de Casteljau, returns an array of points
 			linearize: function(p1, p2, c1, tol){
-				var finished = [p1]; // list of points to return
-				var todo = [{p1: p1, p2: p2, c1: c1}]; // LIFO stack of Beziers to divide
+				if(!p1 || !p2 || !c1 || !Number.isFinite(p1.x) || !Number.isFinite(p1.y) || !Number.isFinite(p2.x) || !Number.isFinite(p2.y) || !Number.isFinite(c1.x) || !Number.isFinite(c1.y)){
+					return [];
+				}
+				var safeTol = (typeof tol === 'number' && Number.isFinite(tol) && tol > 1e-4) ? tol : 1e-4;
+				var MAX_DEPTH = 14;
+				var finished = [{x: p1.x, y: p1.y}]; // list of points to return
+				var todo = [{p1: p1, p2: p2, c1: c1, depth: 0}]; // LIFO stack of Beziers to divide
 				
 				// recursion could stack overflow, loop instead
 				while(todo.length > 0){
 					var segment = todo.pop();
-					
-					if(this.isFlat(segment.p1, segment.p2, segment.c1, tol)){ // reached subdivision limit
+					var segFlat = this.isFlat(segment.p1, segment.p2, segment.c1, safeTol);
+					if(segFlat || segment.depth >= MAX_DEPTH || !Number.isFinite(segment.p1.x + segment.p2.x + segment.c1.x)){ // reached subdivision limit
 						finished.push({x: segment.p2.x, y: segment.p2.y});
 					}
 					else{
 						var divided = this.subdivide(segment.p1, segment.p2, segment.c1, 0.5);
+						divided[0].depth = segment.depth + 1;
+						divided[1].depth = segment.depth + 1;
 						// push right half first so left half is processed next
 						todo.push(divided[1], divided[0]);
 					}
@@ -262,18 +269,25 @@
 			},
 			
 			linearize: function(p1, p2, c1, c2, tol){
-				var finished = [p1]; // list of points to return
-				var todo = [{p1: p1, p2: p2, c1: c1, c2: c2}]; // LIFO stack of Beziers to divide
+				if(!p1 || !p2 || !c1 || !c2 || !Number.isFinite(p1.x + p1.y + p2.x + p2.y + c1.x + c1.y + c2.x + c2.y)){
+					return [];
+				}
+				var safeTol = (typeof tol === 'number' && Number.isFinite(tol) && tol > 1e-4) ? tol : 1e-4;
+				var MAX_DEPTH = 14;
+				var finished = [{x: p1.x, y: p1.y}]; // list of points to return
+				var todo = [{p1: p1, p2: p2, c1: c1, c2: c2, depth: 0}]; // LIFO stack of Beziers to divide
 				
 				// recursion could stack overflow, loop instead
 				while(todo.length > 0){
 					var segment = todo.pop();
-					
-					if(this.isFlat(segment.p1, segment.p2, segment.c1, segment.c2, tol)){ // reached subdivision limit
+					var segFlat = this.isFlat(segment.p1, segment.p2, segment.c1, segment.c2, safeTol);
+					if(segFlat || segment.depth >= MAX_DEPTH || !Number.isFinite(segment.p1.x + segment.p2.x + segment.c1.x + segment.c2.x)){ // reached subdivision limit
 						finished.push({x: segment.p2.x, y: segment.p2.y});
 					}
 					else{
 						var divided = this.subdivide(segment.p1, segment.p2, segment.c1, segment.c2, 0.5);
+						divided[0].depth = segment.depth + 1;
+						divided[1].depth = segment.depth + 1;
 						todo.push(divided[1], divided[0]);
 					}
 				}
@@ -321,10 +335,23 @@
 		Arc: {
 		
 			linearize: function(p1, p2, rx, ry, angle, largearc, sweep, tol){
-				
-				var finished = [p2]; // list of points to return
+				if(!p1 || !p2 || !Number.isFinite(p1.x) || !Number.isFinite(p1.y) || !Number.isFinite(p2.x) || !Number.isFinite(p2.y)){
+					return [];
+				}
+				var chord = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+				if(chord <= 1e-9 || !Number.isFinite(rx) || !Number.isFinite(ry) || Math.abs(rx) <= 1e-9 || Math.abs(ry) <= 1e-9){
+					return [{x: p1.x, y: p1.y}, {x: p2.x, y: p2.y}];
+				}
 				
 				var arc = this.svgToCenter(p1, p2, rx, ry, angle, largearc, sweep);
+				if(!arc || !Number.isFinite(arc.center.x) || !Number.isFinite(arc.center.y) || !Number.isFinite(arc.theta) || !Number.isFinite(arc.extent)){
+					return [{x: p1.x, y: p1.y}, {x: p2.x, y: p2.y}];
+				}
+				
+				var safeTol = (typeof tol === 'number' && Number.isFinite(tol) && tol > 1e-4) ? tol : 1e-4;
+				var MAX_DEPTH = 14;
+				var finished = [p2]; // list of points to return
+				arc.depth = 0;
 				var todo = [arc]; // LIFO stack of arcs to divide
 				
 				// recursion could stack overflow, loop instead
@@ -338,11 +365,16 @@
 					var mid = {
 						x: 0.5*(fullarc.p1.x + fullarc.p2.x),
 						y: 0.5*(fullarc.p1.y + fullarc.p2.y)
-					}
+					};
 					
-					// compare midpoint of line with midpoint of arc
-					// this is not 100% accurate, but should be a good heuristic for flatness in most cases
-					if(_withinDistance(mid, arcmid, tol)){
+					// Guard against NaN, tiny angular extent, or excessive recursion on degenerate CAD arcs
+					if(
+						arc.depth >= MAX_DEPTH ||
+						Math.abs(arc.extent) <= 1e-6 ||
+						!Number.isFinite(mid.x) || !Number.isFinite(mid.y) ||
+						!Number.isFinite(arcmid.x) || !Number.isFinite(arcmid.y) ||
+						_withinDistance(mid, arcmid, safeTol)
+					){
 						finished.push(fullarc.p2);
 					}
 					else{
@@ -352,7 +384,8 @@
 							ry: arc.ry,
 							theta: arc.theta,
 							extent: 0.5*arc.extent,
-							angle: arc.angle
+							angle: arc.angle,
+							depth: arc.depth + 1
 						};
 						var arc2 = {
 							center: arc.center,
@@ -360,7 +393,8 @@
 							ry: arc.ry,
 							theta: arc.theta+0.5*arc.extent,
 							extent: 0.5*arc.extent,
-							angle: arc.angle
+							angle: arc.angle,
+							depth: arc.depth + 1
 						};
 						// process arc2 first when building from end backwards
 						todo.push(arc1, arc2);
@@ -435,6 +469,12 @@
 				
 				rx = Math.abs(rx);
 				ry = Math.abs(ry);
+				if(!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 1e-12 || ry <= 1e-12){
+					return null;
+				}
+				if(Math.abs(diff.x) <= 1e-12 && Math.abs(diff.y) <= 1e-12){
+					return null;
+				}
 				var Prx = rx * rx;
 				var Pry = ry * ry;
 				var Px1 = x1 * x1;
@@ -449,8 +489,12 @@
 					Pry = ry * ry;
 				}
 				
+				var denom = (Prx * Py1) + (Pry * Px1);
+				if (!Number.isFinite(denom) || denom <= 1e-18) {
+					return null;
+				}
 				var sign = (largearc != sweep) ? -1 : 1;
-				var sq = ((Prx * Pry) - (Prx * Py1) - (Pry * Px1)) / ((Prx * Py1) + (Pry * Px1));
+				var sq = ((Prx * Pry) - denom) / denom;
 				
 				sq = (sq < 0) ? 0 : sq;
 				
@@ -466,16 +510,24 @@
 				var vx = (-x1 - cx1) / rx;
 				var vy = (-y1 - cy1) / ry;
 				var n = Math.sqrt( (ux * ux) + (uy * uy) );
+				if (!Number.isFinite(n) || n <= 1e-12) {
+					return null;
+				}
 				var p = ux;
 				sign = (uy < 0) ? -1 : 1;
 
-				var theta = sign * Math.acos( p / n );
+				var cosTheta = Math.max(-1, Math.min(1, p / n));
+				var theta = sign * Math.acos(cosTheta);
 				theta = _radiansToDegrees(theta);
 
 				n = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+				if (!Number.isFinite(n) || n <= 1e-12) {
+					return null;
+				}
 				p = ux * vx + uy * vy;
 				sign = ((ux * vy - uy * vx) < 0) ? -1 : 1;
-				var delta = sign * Math.acos( p / n );
+				var cosDelta = Math.max(-1, Math.min(1, p / n));
+				var delta = sign * Math.acos(cosDelta);
 				delta = _radiansToDegrees(delta);
 
 				if (sweep == 1 && delta > 0)

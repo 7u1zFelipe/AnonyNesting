@@ -261,7 +261,7 @@
 			if(!this.isClosed(p, tol)){
 				openpaths.push(p);
 			}
-			else if(p.tagName == 'path'){
+			else if(p.tagName == 'path' && p.pathSegList && p.pathSegList.numberOfItems > 0){
 				var lastCommand = p.pathSegList.getItem(p.pathSegList.numberOfItems-1).pathSegTypeAsLetter;
 				if(lastCommand != 'z' && lastCommand != 'Z'){
 					// endpoints are actually far apart
@@ -285,6 +285,7 @@
 			if(!item || !item.endpoints || !item.endpoints.start || !item.endpoints.end) return;
 			var pts = [item.endpoints.start, item.endpoints.end];
 			for(var pi=0; pi<2; pi++){
+				if(!Number.isFinite(pts[pi].x) || !Number.isFinite(pts[pi].y)) return;
 				var cx = Math.floor(pts[pi].x * invCell);
 				var cy = Math.floor(pts[pi].y * invCell);
 				var k = cx + ',' + cy;
@@ -318,6 +319,7 @@
 			var pts = [eps.start, eps.end];
 			var checked = new Set();
 			for(var pi=0; pi<2; pi++){
+				if(!Number.isFinite(pts[pi].x) || !Number.isFinite(pts[pi].y)) continue;
 				var cx = Math.floor(pts[pi].x * invCell);
 				var cy = Math.floor(pts[pi].y * invCell);
 				for(var ox=-1; ox<=1; ox++){
@@ -352,23 +354,29 @@
 			addToGrid(openpaths[i]);
 		}
 
+		var maxMergeSteps = openpaths.length + 10;
 		for(i=0; i<openpaths.length; i++){
 			var p = openpaths[i];
 			if(!p || p._mergedRemoved) continue;
 			var c = findCoincident(p);
+			var mergeSteps = 0;
 
-			while(c){
+			while(c && mergeSteps++ < maxMergeSteps){
 				removeFromGrid(p);
 				removeFromGrid(c.path);
 				c.path._mergedRemoved = true;
 
 				if(c.reverse1){
 					this.reverseOpenPath(p);
+					p.endpoints = { start: p.endpoints.end, end: p.endpoints.start };
 				}
 				if(c.reverse2){
 					this.reverseOpenPath(c.path);
+					c.path.endpoints = { start: c.path.endpoints.end, end: c.path.endpoints.start };
 				}
 				
+				var nextEnd = c.path.endpoints ? c.path.endpoints.end : p.endpoints.end;
+				var startPt = p.endpoints ? p.endpoints.start : nextEnd;
 				var merged = this.mergeOpenPaths(p, c.path);
 				if(!merged){
 					c.path._mergedRemoved = false;
@@ -377,19 +385,23 @@
 					break;
 				}
 				
+				if(merged !== p){
+					p._mergedRemoved = true;
+				}
 				merged._mergedRemoved = false;
+				merged.endpoints = { start: startPt, end: nextEnd };
 				root.appendChild(merged);
 				
-				if(this.isClosed(merged, tol)){
-					var lastCommand = merged.pathSegList.getItem(merged.pathSegList.numberOfItems-1).pathSegTypeAsLetter;
+				if(GeometryUtil.almostEqualPoints(merged.endpoints.start, merged.endpoints.end, tol)){
+					var mLen = merged.pathSegList ? merged.pathSegList.numberOfItems : 0;
+					var lastCommand = mLen > 0 ? merged.pathSegList.getItem(mLen - 1).pathSegTypeAsLetter : '';
 					if(lastCommand != 'z' && lastCommand != 'Z'){
 						merged.pathSegList.appendItem(merged.createSVGPathSegClosePath());
 					}
-					p._mergedRemoved = true;
+					merged._mergedRemoved = true;
 					break;
 				}
 				
-				merged.endpoints = this.getEndpoints(merged);
 				addToGrid(merged);
 				p = merged;
 				c = findCoincident(p);
@@ -679,6 +691,9 @@
 			this.pathToAbsolute(path);
 			
 			var seglist = path.pathSegList;
+			if(!seglist || seglist.numberOfItems === 0){
+				return;
+			}
 			var reversed = [];
 			
 			var firstCommand = seglist.getItem(0);
@@ -810,14 +825,15 @@
 		
 		// merge b into a
 		var seglist = pathb.pathSegList;
-		
-		// first item is M command
-		var m1 = seglist.getItem(0);
-		patha.pathSegList.appendItem(patha.createSVGPathSegLinetoAbs(m1.x,m1.y));
-		
-		//seglist.removeItem(0);
-		for(var i=1; i<seglist.numberOfItems; i++){
-			patha.pathSegList.appendItem(seglist.getItem(i));
+		if(seglist && seglist.numberOfItems > 0){
+			// first item is M command
+			var m1 = seglist.getItem(0);
+			patha.pathSegList.appendItem(patha.createSVGPathSegLinetoAbs(m1.x,m1.y));
+			
+			//seglist.removeItem(0);
+			for(var i=1; i<seglist.numberOfItems; i++){
+				patha.pathSegList.appendItem(seglist.getItem(i));
+			}
 		}
 		
 		if(a.parentNode){
@@ -1345,6 +1361,9 @@
 				p.setAttribute('d','');
 				paths.push(p);
 			}
+			if(!p){
+				continue;
+			}
 			
 			if (/[MLHVCSQTA]/.test(command)){
 			  if ('x' in s) x=s.x;
@@ -1499,6 +1518,9 @@
 		// we'll assume that splitpath has already been run on this path, and it only has one M/m command 
 		var seglist = path.pathSegList;
 		var poly = [];
+		if(!seglist || seglist.numberOfItems === 0){
+			return poly;
+		}
 		var firstCommand = seglist.getItem(0);
 		var lastCommand = seglist.getItem(seglist.numberOfItems-1);
 

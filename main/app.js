@@ -171,7 +171,7 @@
 
 		var versionEl = document.querySelector('#package-version');
 		if (versionEl) {
-			versionEl.textContent = initData.version || '2.2.0';
+			versionEl.textContent = initData.version || '2.3.0';
 		}
 
 		// === View Isolation Helpers (`inert` + `aria-hidden`) ===
@@ -620,18 +620,23 @@
 				}
 
 				var hasPrevZoom = Number.isFinite(prevZoom) && prevZoom > 0;
-				im.zoom = svgPanZoom(container, {
-					zoomEnabled: true,
-					controlIconsEnabled: false,
-					fit: true,
-					center: true,
-					maxZoom: hasPrevZoom ? Math.max(50, prevZoom * 1.25) : 50,
-					minZoom: hasPrevZoom ? Math.min(0.1, prevZoom * 0.5) : 0.1
-				});
-				im._zoomSvg = container;
+				try {
+					im.zoom = svgPanZoom(container, {
+						zoomEnabled: true,
+						controlIconsEnabled: false,
+						fit: true,
+						center: true,
+						maxZoom: hasPrevZoom ? Math.max(50, prevZoom * 1.25) : 50,
+						minZoom: hasPrevZoom ? Math.min(0.1, prevZoom * 0.5) : 0.1
+					});
+					im._zoomSvg = container;
 
-				if (hasPrevZoom) im.zoom.zoom(prevZoom);
-				if (prevPan && Number.isFinite(prevPan.x) && Number.isFinite(prevPan.y)) im.zoom.pan(prevPan);
+					if (hasPrevZoom) im.zoom.zoom(prevZoom);
+					if (prevPan && Number.isFinite(prevPan.x) && Number.isFinite(prevPan.y)) im.zoom.pan(prevPan);
+				} catch (_zoomErr) {
+					im.zoom = null;
+					im._zoomSvg = null;
+				}
 			}
 		}
 
@@ -2060,7 +2065,7 @@
 			currentUpdateState = state;
 
 			var status = state.status || 'idle';
-			var curVer = state.currentVersion || (initData && initData.version) || '2.2.0';
+			var curVer = state.currentVersion || (initData && initData.version) || '2.3.0';
 			var newVer = state.availableVersion || '';
 			var isPortable = state.distribution === 'portable';
 			var isDev = state.distribution === 'dev';

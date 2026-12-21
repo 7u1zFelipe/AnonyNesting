@@ -137,7 +137,7 @@ test('computeFitTransform handles lines, points, compact viewports, clamps and i
 	assert.equal(ZoomFit.computeFitTransform({ viewportWidth: 800, viewportHeight: 600, bbox: { x: 0, y: 0, width: 10, height: 10 }, currentRealZoom: 0, currentRelativeZoom: 1 }), null);
 });
 
-test('Static contracts for zoomfit icon, HTML, CSS, JS and version 2.2.0', () => {
+test('Static contracts for zoomfit icon, HTML, CSS, JS and version 2.3.0', () => {
 	const icon = fs.readFileSync(path.join(ROOT, 'main', 'img', 'zoomfit.svg'), 'utf-8');
 	assert.ok(icon.includes('viewBox="0 0 24 24"'));
 
@@ -152,7 +152,7 @@ test('Static contracts for zoomfit icon, HTML, CSS, JS and version 2.2.0', () =>
 	assert.ok(html.includes('aria-label="Enquadrar todos os objetos"'));
 	assert.ok(html.includes('aria-keyshortcuts="Control+0 Meta+0"'));
 	assert.ok(html.includes('aria-label="Redefinir zoom e posição iniciais"'));
-	assert.ok(html.includes('Versão 2.2.0 instalada.'));
+	assert.ok(html.includes('Versão 2.3.0 instalada.'));
 
 	const css = fs.readFileSync(path.join(ROOT, 'main', 'style.css'), 'utf-8');
 	const zoomtoolsBlock = css.slice(css.indexOf('.zoomtools {'), css.indexOf('/* === Config Page === */'));
@@ -168,7 +168,7 @@ test('Static contracts for zoomfit icon, HTML, CSS, JS and version 2.2.0', () =>
 
 	const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf-8'));
 	const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf-8'));
-	assert.equal(pkg.version, '2.2.0');
-	assert.equal(lock.version, '2.2.0');
-	assert.equal(lock.packages[''].version, '2.2.0');
+	assert.equal(pkg.version, '2.3.0');
+	assert.equal(lock.version, '2.3.0');
+	assert.equal(lock.packages[''].version, '2.3.0');
 });

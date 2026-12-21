@@ -799,8 +799,9 @@
             if (!source.initialCommandIsMoveTo())
                 return [];
             while (source.hasMoreData()) {
+                var prevIndex = source._currentIndex;
                 var pathSeg = source.parseSegment();
-                if (!pathSeg)
+                if (!pathSeg || source._currentIndex <= prevIndex)
                     return [];
                 builder.appendSegment(pathSeg);
             }

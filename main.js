@@ -31,7 +31,8 @@ const DEFAULT_CONFIG = Object.freeze({
 	dxfExportScale: '72',
 	endpointTolerance: 0.36,
 	conversionServer: DEFAULT_CONVERSION_SERVER,
-	autoCheckUpdates: true
+	autoCheckUpdates: true,
+	lastFileDir: ''
 });
 
 const ALLOWED_SETTING_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
@@ -152,8 +153,37 @@ function sanitizeSettingValue(key, rawValue) {
 				return null;
 			}
 		}
+		case 'lastFileDir':
+			return typeof rawValue === 'string' ? rawValue.trim().slice(0, 1024) : '';
 		default:
 			return null;
+	}
+}
+
+function getDialogInitialDir() {
+	try {
+		const dir = (settingsCache || loadSettingsSync()).lastFileDir;
+		if (dir && typeof dir === 'string' && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+			return dir;
+		}
+	} catch (_err) {
+		// Fallback to default OS dialog location if saved folder is unavailable
+	}
+	return undefined;
+}
+
+async function rememberFileDir(filePath) {
+	if (!filePath || typeof filePath !== 'string') return;
+	const dir = path.dirname(filePath);
+	if (!dir) return;
+	try {
+		const current = settingsCache || loadSettingsSync();
+		if (current.lastFileDir === dir) return;
+		const updated = Object.assign({}, current, { lastFileDir: dir });
+		settingsCache = updated;
+		await persistSettingsAtomic(updated);
+	} catch (err) {
+		console.warn('[AnonyNesting] Failed to persist lastFileDir:', err.message);
 	}
 }
 
@@ -336,7 +366,8 @@ if (!gotLock) {
 	});
 
 	ipcMain.handle('config:reset', async () => {
-		const updated = Object.assign({}, DEFAULT_CONFIG);
+		const prevDir = (settingsCache || loadSettingsSync()).lastFileDir || '';
+		const updated = Object.assign({}, DEFAULT_CONFIG, { lastFileDir: prevDir });
 		await persistSettingsAtomic(updated);
 		settingsCache = updated;
 		applyNativeTheme(updated.theme);
@@ -344,19 +375,25 @@ if (!gotLock) {
 	});
 
 	ipcMain.handle('dialog:open-cad-file', async () => {
-		const result = await dialog.showOpenDialog(mainWindow, {
+		const initialDir = getDialogInitialDir();
+		const openOpts = {
 			title: 'Importar arquivo CAD',
 			properties: ['openFile'],
 			filters: [
 				{ name: 'Arquivos CAD (SVG, DXF, CDR)', extensions: ['svg', 'dxf', 'cdr'] }
 			]
-		});
+		};
+		if (initialDir) {
+			openOpts.defaultPath = initialDir;
+		}
+		const result = await dialog.showOpenDialog(mainWindow, openOpts);
 
 		if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
 			return { canceled: true };
 		}
 
 		const filePath = result.filePaths[0];
+		await rememberFileDir(filePath);
 		const ext = path.extname(filePath).toLowerCase();
 		const filename = path.basename(filePath);
 
@@ -396,8 +433,11 @@ if (!gotLock) {
 			return { canceled: false, error: 'Não há conteúdo para exportar.' };
 		}
 
+		const initialDir = getDialogInitialDir();
+		const defaultFilename = `anonynesting-encaixe.${format}`;
 		const result = await dialog.showSaveDialog(mainWindow, {
 			title: format === 'dxf' ? 'Exportar DXF do AnonyNesting' : 'Exportar SVG do AnonyNesting',
+			defaultPath: initialDir ? path.join(initialDir, defaultFilename) : defaultFilename,
 			filters: format === 'dxf'
 				? [{ name: 'Arquivos DXF', extensions: ['dxf'] }]
 				: [{ name: 'Arquivos SVG', extensions: ['svg'] }]
@@ -408,6 +448,7 @@ if (!gotLock) {
 		}
 
 		const filePath = result.filePath;
+		await rememberFileDir(filePath);
 
 		if (format === 'svg') {
 			try {
